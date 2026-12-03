@@ -30,7 +30,7 @@ abstract final class MapConfig {
     const dartDefineUrl = String.fromEnvironment('CARTO_RASTER_TILE_URL');
     if (envUrl != null && envUrl.trim().isNotEmpty) return envUrl.trim();
     if (dartDefineUrl.isNotEmpty) return dartDefineUrl;
-    return 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}.png';
+    return 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
   }
 
   static const tileSubdomains = ['a', 'b', 'c', 'd'];

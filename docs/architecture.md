@@ -148,20 +148,31 @@ or continuously track the user.
 
 ## Phase 3 implementation
 
-The map now links to a local transit planner. Riders choose origin and
-destination from GTFS stops and can see direct or one-transfer route patterns.
-The backend loads the GTFS stops, routes, trips, stop times, and route-mode
-mapping, validates their references, and builds ride segments from the ordered
-stops in each trip.
+The active Flutter planner bundles and parses the Manila GTFS stops, routes,
+trips, stop times, frequency data, route-mode mapping, and fare configuration.
+It builds direct and up-to-one-transfer itineraries from the ordered GTFS stop
+sequences. Transit ride geometry follows those stops; OSRM is used only for
+walking access/egress geometry.
 
-The planner is intentionally limited to the data's City of Manila coverage and
-at most one transfer. It does not estimate travel time, use the historical
-stop times as a current timetable, draw road-route geometry, or calculate
-fares. The source feed is Sakay.ph / DOTC data from approximately 2013-15; its
-calendar dates were extended during feed preparation and do not mean those
-services are currently operating. Vehicle subtype is absent, preventing a
-reliable road-mode fare estimate. The fare and schedule reference files are
-retained for future review, not used to make unsupported promises.
+The planner estimates in-vehicle time from historical stop-time intervals and
+waiting time from half the route's average GTFS headway. The displayed
+departure is the rider's selected leave time, not a published or live
+timetable. The source feed is Sakay.ph / DOTC data from approximately 2013–15;
+its calendar dates were extended during feed preparation and do not mean those
+services are currently operating. Routes, schedules, durations, headways, and
+fares are estimates and may be outdated. Up to 10 matches are shown, and route
+rankings compare those results only. Transfer time is not included in the trip
+duration estimate.
+
+Fare estimates are loaded from `data/reference/fare_config.json`: road fares
+use mode-specific base/per-kilometre and discount rules, and rail fares use
+station matrices. The feed cannot identify modern versus traditional jeepney
+or ordinary versus air-conditioned bus, so the estimate assumes traditional
+jeepney and city ordinary bus. Fare source/effective-date and assumption notes
+are surfaced with each leg. Review the [GTFS README](data/gtfs/README.md),
+[fare configuration](data/reference/fare_config.json), and [DOTC
+license](data/gtfs/LICENSE.md) before redistributing or changing how the data
+is used.
 
 The data manifest counts and internal GTFS references were checked before use:
 the 599 route IDs have corresponding route modes; route, trip, and stop IDs are
@@ -258,9 +269,11 @@ migration strategy.
 
 The planner searches OpenStreetMap Nominatim with a Philippines filter and a
 Metro Manila-biased viewbox, while displaying only results inside the app's
-Manila map bounds. Requests use an app-specific User-Agent, are serialized at
-the public service's one-request-per-second limit, cache recent results in
-memory, and show retryable errors.
+Manila map bounds. Requests use an app-specific User-Agent where the platform
+allows it, are serialized at the public service's one-request-per-second limit,
+cache recent results in memory, and show retryable errors. A browser search for
+EAC Manila returned a live Nominatim result. Browser-side OSRM requests and
+cross-origin behavior remain unverified.
 Search results are attributed to OpenStreetMap Nominatim in the UI.
 
 Selected route legs request GeoJSON geometry from OSRM-compatible walking and
@@ -268,6 +281,15 @@ driving services. Configure `OSRM_WALKING_URL` and `OSRM_DRIVING_URL` in the
 local `.env` to use other compatible endpoints. The default driving demo is
 not traffic-aware; failures retain the approximate preview line and are shown
 in trip details.
+
+The default raster map style is CARTO Voyager with visible OpenStreetMap and
+CARTO attribution. `CARTO_RASTER_TILE_URL` can override the default.
+
+The Flutter planner currently generates sample itineraries and fare estimates
+from local Dart data; it does not parse the GTFS feed or call the transit API.
+The UI labels route, time, fare, and discount assumptions as estimates. Saved
+and recent places are stored locally as full place records so external search
+results survive app restarts.
 
 ## Local workflow
 

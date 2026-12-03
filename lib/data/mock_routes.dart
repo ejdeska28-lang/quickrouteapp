@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:latlong2/latlong.dart';
 
 import 'place_repository.dart';
+import 'transit_fare_rules.dart';
 
 enum RouteStepKind { walking, boarding, riding, transfer, alighting }
 
@@ -39,6 +40,7 @@ class Segment {
     List<LatLng>? geometry,
     List<LatLng>? path,
     this.intermediateStops = const [],
+    this.fareQuote,
     String? routeName,
     String? startName,
     String? endName,
@@ -61,6 +63,7 @@ class Segment {
   final int? walkingDistance;
   final List<LatLng>? geometry;
   final List<Place> intermediateStops;
+  final FareQuote? fareQuote;
   final String routeName;
   final String startName;
   final String endName;
@@ -86,6 +89,10 @@ class Segment {
     return distance.round();
   }
 
+  double? fareForPassenger(String passenger) =>
+      fareQuote?.forPassenger(passenger) ??
+      (passenger == 'Regular' ? fare : null);
+
   Segment copyWith({List<LatLng>? geometry}) => Segment(
     transportMode: transportMode,
     origin: origin,
@@ -104,6 +111,7 @@ class Segment {
     endName: endName,
     distanceMeters: _distanceMeters,
     instructions: _instructions,
+    fareQuote: fareQuote,
   );
 }
 
@@ -126,6 +134,9 @@ class RouteOption {
     this.geometry,
     this.faresByPassengerType,
     this.departureTime,
+    this.waitingMinutes = 0,
+    this.headwayEstimateAvailable = false,
+    this.dataSource,
   });
 
   final String id;
@@ -143,6 +154,9 @@ class RouteOption {
   final List<LatLng>? geometry;
   final Map<String, double>? faresByPassengerType;
   final DateTime? departureTime;
+  final int waitingMinutes;
+  final bool headwayEstimateAvailable;
+  final String? dataSource;
 
   int get totalMinutes => estimatedMinutes;
   int get walkMeters => walkingDistance;
@@ -153,18 +167,16 @@ class RouteOption {
   int get distanceMeters =>
       legs.fold<int>(0, (total, leg) => total + leg.distanceMeters);
   Map<String, double> get farePerPassengerType =>
-      faresByPassengerType ??
-      {
-        'Regular': totalFare,
-        'Student': _discountedFare(totalFare),
-        'PWD / Senior': _discountedFare(totalFare),
-        'PWD / Senior Citizen': _discountedFare(totalFare),
-      };
+      faresByPassengerType ?? {'Regular': totalFare};
+
+  double? fareForPassenger(String passenger) => farePerPassengerType[passenger];
 
   String get summary => legs.map((leg) => leg.transportMode).join(' • ');
 
   DateTime get arrivalTime =>
       (departureTime ?? DateTime.now()).add(Duration(minutes: totalMinutes));
+
+  String get departureTimeLabel => _formatTime(departureTime ?? DateTime.now());
 
   String get arrivalTimeLabel {
     final arrival = arrivalTime;
@@ -230,8 +242,10 @@ class RouteOption {
             kind: RouteStepKind.transfer,
             segmentIndex: index,
             title: 'Transfer at ${segment.endName}',
-            instructions: 'Board ${nextSegment.transportMode}.',
-            durationMinutes: 4,
+            instructions:
+                'Board ${nextSegment.transportMode}. Transfer time is not '
+                'included in the trip estimate.',
+            durationMinutes: 0,
           ),
         );
       } else {
@@ -273,6 +287,9 @@ class RouteOption {
     geometry: geometry ?? this.geometry,
     faresByPassengerType: faresByPassengerType,
     departureTime: departureTime,
+    waitingMinutes: waitingMinutes,
+    headwayEstimateAvailable: headwayEstimateAvailable,
+    dataSource: dataSource,
   );
 }
 
@@ -366,7 +383,7 @@ List<RouteOption> generateMockRoutes({
   ];
 }
 
-List<RouteOption> rankMockRoutes(
+List<RouteOption> rankRoutes(
   List<RouteOption> candidates, {
   required String passengerType,
 }) {
@@ -421,14 +438,22 @@ List<RouteOption> rankMockRoutes(
     (fastest, 'Fastest'),
     (cheapest, 'Cheapest'),
   ];
+  final rankingsByRouteId = <String, Set<String>>{};
+  for (final (route, ranking) in winners) {
+    rankingsByRouteId.putIfAbsent(route.id, () => {}).add(ranking);
+  }
   return [
-    for (final (route, ranking) in winners)
-      route.copyWith(
-        id: 'ranked-${ranking.toLowerCase()}',
-        label: ranking,
-        isRecommended: ranking == 'Optimal',
-        tags: {ranking},
-      ),
+    for (final route in candidates)
+      if (rankingsByRouteId[route.id] case final rankings?)
+        route.copyWith(
+          label: const [
+            'Optimal',
+            'Fastest',
+            'Cheapest',
+          ].firstWhere(rankings.contains),
+          isRecommended: rankings.contains('Optimal'),
+          tags: Set.unmodifiable({...route.tags, ...rankings}),
+        ),
   ];
 }
 
@@ -559,12 +584,6 @@ RouteOption _buildRoute({
   }
   final path = _joinPaths(segments);
   final regularFare = routeFare;
-  final studentFare = segments
-      .where((segment) => segment.fare > 0)
-      .fold<double>(
-        0,
-        (total, segment) => total + _discountedFare(segment.fare),
-      );
   return RouteOption(
     id: id,
     label: 'Sample data',
@@ -579,12 +598,7 @@ RouteOption _buildRoute({
     originPlace: origin,
     destinationPlace: destination,
     geometry: path,
-    faresByPassengerType: {
-      'Regular': regularFare,
-      'Student': studentFare,
-      'PWD / Senior': studentFare,
-      'PWD / Senior Citizen': studentFare,
-    },
+    faresByPassengerType: {'Regular': regularFare},
     departureTime: departureTime,
   );
 }
@@ -686,6 +700,11 @@ double _fareFor(RouteOption route, String passengerType) =>
     route.farePerPassengerType['Regular'] ??
     route.totalFare;
 
-double _discountedFare(double fare) => _wholeFare(fare * 0.8);
-
 double _wholeFare(double amount) => amount.roundToDouble();
+
+String _formatTime(DateTime time) {
+  final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+  final minute = time.minute.toString().padLeft(2, '0');
+  final period = time.hour < 12 ? 'AM' : 'PM';
+  return '$hour:$minute $period';
+}

@@ -86,7 +86,7 @@ class _RouteResultsScreenState extends State<RouteResultsScreen> {
                           const SizedBox(height: 8),
                           Text(state.routes[i].summary),
                           Text(
-                            '₱${state.routes[i].totalFare.toStringAsFixed(0)} • ${state.routes[i].transfers == 1 ? '1 transfer' : '${state.routes[i].transfers} transfers'} • ${state.routes[i].walkingDistance} m walk',
+                            '${state.routes[i].fareForPassenger(state.passengerType) == null ? 'Fare unavailable' : '₱${state.routes[i].fareForPassenger(state.passengerType)!.toStringAsFixed(2)}'} • ${state.routes[i].transfers == 1 ? '1 transfer' : '${state.routes[i].transfers} transfers'} • ${state.routes[i].walkingDistance} m walk',
                           ),
                         ],
                       ),
@@ -149,8 +149,7 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final regular = widget.route.totalFare;
-    final discounted = regular * 0.8;
+    final regular = widget.route.fareForPassenger('Regular');
     return Scaffold(
       appBar: AppBar(title: const Text('Fare comparison')),
       body: MaxWidth(
@@ -170,7 +169,8 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
                   for (final passenger in [
                     'Regular',
                     'Student',
-                    'PWD / Senior',
+                    'Senior',
+                    'PWD',
                   ])
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
@@ -197,22 +197,29 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
               context,
               'Regular',
               regular,
-              null,
+              regular,
               _passengerType == 'Regular',
             ),
             _fareCard(
               context,
               'Student',
-              discounted,
-              '20% discount',
+              widget.route.fareForPassenger('Student'),
+              regular,
               _passengerType == 'Student',
             ),
             _fareCard(
               context,
-              'PWD / Senior Citizen',
-              discounted,
-              '20% discount',
-              _passengerType == 'PWD / Senior',
+              'Senior',
+              widget.route.fareForPassenger('Senior'),
+              regular,
+              _passengerType == 'Senior',
+            ),
+            _fareCard(
+              context,
+              'PWD',
+              widget.route.fareForPassenger('PWD'),
+              regular,
+              _passengerType == 'PWD',
             ),
             const SizedBox(height: 10),
             Text(
@@ -226,13 +233,29 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
                 child: ListTile(
                   leading: _LegIcon(leg.transportMode),
                   title: Text(leg.transportMode),
-                  subtitle: Text(
-                    leg.transportMode == 'Walk'
-                        ? '${leg.walkingDistance ?? widget.route.walkingDistance} m walking'
-                        : '${leg.origin} → ${leg.destination}',
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        leg.transportMode == 'Walk'
+                            ? '${leg.walkingDistance ?? widget.route.walkingDistance} m walking'
+                            : '${leg.origin} → ${leg.destination}',
+                      ),
+                      if (leg.fareQuote case final quote?)
+                        Text(
+                          '${quote.source}'
+                          '${quote.effectiveDate == null ? '' : ' · Effective ${quote.effectiveDate}'}'
+                          '${quote.note == null ? '' : ' · ${quote.note}'}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                    ],
                   ),
                   trailing: Text(
-                    leg.fare == 0 ? 'Free' : '₱${leg.fare.toStringAsFixed(2)}',
+                    leg.transportMode == 'Walk'
+                        ? 'Free'
+                        : leg.fareForPassenger(_passengerType) == null
+                        ? 'Fare unavailable'
+                        : '₱${leg.fareForPassenger(_passengerType)!.toStringAsFixed(2)}',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
@@ -245,21 +268,24 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
                   style: TextStyle(fontWeight: FontWeight.w900),
                 ),
                 trailing: Text(
-                  '₱${regular.toStringAsFixed(2)}',
+                  regular == null
+                      ? 'Fare unavailable'
+                      : '₱${regular.toStringAsFixed(2)}',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
             ),
             const SizedBox(height: 12),
             const Text(
-              'Illustrative sample fares only',
+              'Historic transit routes and all fares are estimates.',
               style: TextStyle(
                 color: Color(0xFF887775),
                 fontWeight: FontWeight.w800,
               ),
             ),
             const Text(
-              'Final fares depend on operator pricing and valid identification.',
+              'Feed: Sakay.ph / DOTC GTFS (2013–2015). Fare sources and '
+              'effective dates are shown per leg; verify current fares with operators.',
               style: TextStyle(color: Color(0xFF887775)),
             ),
             const SizedBox(height: 16),
@@ -285,52 +311,61 @@ class _FareComparisonScreenState extends State<FareComparisonScreen> {
   Widget _fareCard(
     BuildContext context,
     String label,
-    double fare,
-    String? discount,
+    double? fare,
+    double? regularFare,
     bool selected,
-  ) => Card(
-    margin: const EdgeInsets.only(bottom: 10),
-    color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
-      side: BorderSide(
-        color: selected ? const Color(0xFF963F4C) : const Color(0xFFDDCBB7),
-        width: selected ? 1.5 : 1,
+  ) {
+    final savings = fare == null || regularFare == null
+        ? null
+        : regularFare - fare;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: selected ? const Color(0xFF963F4C) : const Color(0xFFDDCBB7),
+          width: selected ? 1.5 : 1,
+        ),
       ),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(fontWeight: FontWeight.w900),
-                ),
-                if (discount != null) ...[
-                  const SizedBox(height: 4),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    '$discount • You save ₱${(widget.route.totalFare - fare).toStringAsFixed(2)}',
-                    style: const TextStyle(
-                      color: Color(0xFF52785D),
-                      fontWeight: FontWeight.w700,
-                    ),
+                    label,
+                    style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
+                  if (label != 'Regular') ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      savings == null
+                          ? 'Discount unavailable'
+                          : savings == 0
+                          ? 'Standard fare'
+                          : 'Mode-specific discount • Save ₱${savings.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        color: Color(0xFF52785D),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          Text(
-            '₱${fare.toStringAsFixed(2)}',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-        ],
+            Text(
+              fare == null ? 'Fare unavailable' : '₱${fare.toStringAsFixed(2)}',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class RouteDetailsScreen extends StatelessWidget {
@@ -857,7 +892,7 @@ class _AccountOverview extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final value in ['Regular', 'Student', 'PWD / Senior'])
+              for (final value in ['Regular', 'Student', 'Senior', 'PWD'])
                 ChoiceChip(
                   label: Text(value),
                   selected: state.passengerType == value,
@@ -1114,7 +1149,9 @@ class _TripHistoryTab extends StatelessWidget {
                 '${item.completed ? 'Completed' : 'In progress'}',
               ),
               trailing: Text(
-                '₱${state.fareFor(item.route.totalFare).toStringAsFixed(2)}',
+                item.route.fareForPassenger(state.passengerType) == null
+                    ? 'Fare unavailable'
+                    : '₱${item.route.fareForPassenger(state.passengerType)!.toStringAsFixed(2)}',
                 style: const TextStyle(fontWeight: FontWeight.w900),
               ),
               onTap:
@@ -1160,7 +1197,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    for (final value in ['Regular', 'Student', 'PWD / Senior'])
+                    for (final value in ['Regular', 'Student', 'Senior', 'PWD'])
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
@@ -1194,8 +1231,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   for (final mode in [
                     'LRT-1',
+                    'LRT-2',
                     'Jeepney',
-                    'E-jeep',
                     'City bus (PUB)',
                   ])
                     FilterChip(

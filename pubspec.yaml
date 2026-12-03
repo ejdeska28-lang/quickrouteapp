@@ -65,6 +65,13 @@ flutter:
   uses-material-design: true
   assets:
     - .env
+    - docs/data/gtfs/stops.txt
+    - docs/data/gtfs/routes.txt
+    - docs/data/gtfs/trips.txt
+    - docs/data/gtfs/stop_times.txt
+    - docs/data/gtfs/frequencies.txt
+    - docs/data/reference/route_modes.csv
+    - docs/data/reference/fare_config.json
 
   # To add assets to your application, add an assets section, like this:
   # assets:

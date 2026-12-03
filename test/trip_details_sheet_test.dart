@@ -13,6 +13,7 @@ import 'package:quickroute/screens/transit_planner_screen.dart';
 import 'package:quickroute/services/osrm_routing_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fixture_gtfs_planner.dart';
 import 'support/fake_route_geometry_service.dart';
 
 void main() {
@@ -39,18 +40,18 @@ void main() {
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );
-    await Future<void>.delayed(Duration.zero);
+    await state.transitDataReady;
     expect(state.hasActiveTrip, isFalse);
     expect(state.routes, isEmpty);
     expect(state.selectedRouteGeometry, isEmpty);
   });
 
-  test('Sampaloc to EAC respects the walking limit', () async {
+  test('Sampaloc to EAC plans only paths within the walking limit', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );
-    await Future<void>.delayed(Duration.zero);
+    await state.transitDataReady;
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
     final destination = mockPlaces.firstWhere((place) => place.id == 'eac');
 
@@ -58,8 +59,15 @@ void main() {
       ..setOriginPlace(origin)
       ..setDestinationPlace(destination);
 
-    expect(state.routes, isEmpty);
-    expect(state.hasActiveTrip, isFalse);
+    expect(state.routes, isNotEmpty);
+    expect(
+      state.routes.every(
+        (route) =>
+            route.dataSource == 'Sakay.ph / DOTC GTFS (2013–2015)' &&
+            route.walkingDistance <= state.maximumWalkingDistance,
+      ),
+      isTrue,
+    );
   });
 
   test(
@@ -68,13 +76,13 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final geometryService = FakeRouteGeometryService();
       final state = QuickRouteState(routeGeometryService: geometryService);
-      await Future<void>.delayed(Duration.zero);
+      await state.transitDataReady;
       state
         ..setOriginPlace(
           mockPlaces.firstWhere((place) => place.id == 'sampaloc'),
         )
         ..setDestinationPlace(
-          mockPlaces.firstWhere((place) => place.id == 'eac'),
+          mockPlaces.firstWhere((place) => place.id == 'taft-pedro-gil'),
         );
       final roadRoute = state.routes.firstWhere(
         (route) => route.legs.any((leg) => leg.transportMode == 'Jeepney'),
@@ -84,13 +92,20 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 1));
 
       expect(geometryService.profiles, contains(OsrmProfile.walking));
-      expect(geometryService.profiles, contains(OsrmProfile.driving));
+      expect(geometryService.profiles, isNot(contains(OsrmProfile.driving)));
       expect(state.isRouteGeometryLoading, isFalse);
       expect(state.routeGeometryNotice, isNull);
       expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
       expect(
         state.selectedRoute.geometry?.last,
         state.destinationPlace?.location,
+      );
+      final selectedRide = state.selectedRoute.legs.singleWhere(
+        (leg) => leg.transportMode != 'Walk',
+      );
+      expect(
+        selectedRide.path,
+        roadRoute.legs.singleWhere((leg) => leg.transportMode != 'Walk').path,
       );
     },
   );
@@ -102,14 +117,15 @@ void main() {
         failureMessage: 'Service unavailable',
       ),
     );
-    await Future<void>.delayed(Duration.zero);
+    await state.transitDataReady;
     state
       ..setOriginPlace(mockPlaces.firstWhere((place) => place.id == 'sampaloc'))
-      ..setDestinationPlace(mockPlaces.firstWhere((place) => place.id == 'eac'));
+      ..setDestinationPlace(
+        mockPlaces.firstWhere((place) => place.id == 'taft-pedro-gil'),
+      );
     final route = state.routes.firstWhere(
-      (candidate) => candidate.legs.any(
-        (leg) => leg.transportMode == 'Jeepney',
-      ),
+      (candidate) =>
+          candidate.legs.any((leg) => leg.transportMode == 'Jeepney'),
     );
     final approximateGeometry = route.geometry;
 
@@ -158,7 +174,8 @@ void main() {
     );
     expect(eac, findsOneWidget);
     await tester.tap(eac);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(state.originPlace?.id, 'bambang');
     expect(state.destinationPlace?.id, 'eac');
@@ -312,7 +329,7 @@ void main() {
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );
-    await Future<void>.delayed(Duration.zero);
+    await state.transitDataReady;
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
     final destination = mockPlaces.firstWhere(
       (place) => place.id == 'taft-pedro-gil',
@@ -322,51 +339,21 @@ void main() {
       ..setOriginPlace(origin)
       ..setDestinationPlace(destination);
 
-    expect(state.modeRoutes, hasLength(2));
-    expect(
-      state.modeRoutes.map(
-        (route) => route.legs
-            .firstWhere((leg) => leg.transportMode != 'Walk')
-            .transportMode,
-      ),
-      containsAll(['Jeepney', 'E-jeep']),
-    );
-    expect(
-      state.modeRoutes.every(
-        (route) => route.legs.every((leg) => !leg.origin.contains('waypoint')),
-      ),
-      isTrue,
-    );
+    expect(state.modeRoutes, isNotEmpty);
     expect(
       state.modeRoutes.every((route) {
-        final walks = route.legs
-            .where((leg) => leg.transportMode == 'Walk')
-            .toList();
         final rides = route.legs
             .where((leg) => leg.transportMode != 'Walk')
             .toList();
-        return walks.length == 2 &&
-            walks.every(
-              (leg) =>
-                  (leg.walkingDistance ?? 0) >= 100 &&
-                  (leg.walkingDistance ?? 0) <= 400,
-            ) &&
-            rides.every(
-              (leg) => leg.originPlace!.id != leg.destinationPlace!.id,
-            ) &&
-            route.walkingDistance ==
-                walks.fold<int>(
-                  0,
-                  (total, leg) => total + (leg.walkingDistance ?? 0),
-                ) &&
+        return route.dataSource == 'Sakay.ph / DOTC GTFS (2013–2015)' &&
+            route.geometry != null &&
+            route.geometry!.length >= 2 &&
+            rides.isNotEmpty &&
+            rides.every((leg) => leg.fareQuote != null) &&
             route.totalFare ==
                 rides.fold<double>(0, (total, leg) => total + leg.fare);
       }),
       isTrue,
-    );
-    expect(
-      state.routes.any((route) => route.title == 'Only option found'),
-      isFalse,
     );
 
     final farOrigin = mockPlaces.firstWhere((place) => place.id == 'tondo');
@@ -381,39 +368,45 @@ void main() {
     expect(state.hasActiveTrip, isFalse);
   });
 
-  test('a lone valid LRT route is clearly identified', () async {
+  test('LRT-only filtering uses GTFS stops and route metadata', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );
-    await Future<void>.delayed(Duration.zero);
+    await state.transitDataReady;
+    await state.setPreferredTransports({'LRT-1'});
+    await state.setMaximumWalkingDistance(0);
     final origin = Place(
-      id: 'near-bambang',
-      name: 'North of Bambang',
-      area: 'Santa Cruz',
-      type: PlaceType.area,
-      location: const LatLng(14.6122, 120.982),
-    );
-    final destination = Place(
-      id: 'near-pedro-gil',
-      name: 'South of Pedro Gil',
+      id: 'vito-cruz',
+      name: 'Vito Cruz LRT',
       area: 'Malate',
       type: PlaceType.area,
-      location: const LatLng(14.5748, 120.9877),
+      location: const LatLng(14.5636, 120.995),
+    );
+    final destination = Place(
+      id: 'pedro-gil',
+      name: 'Pedro Gil LRT',
+      area: 'Malate',
+      type: PlaceType.area,
+      location: const LatLng(14.5763, 120.988),
     );
     state
       ..setOriginPlace(origin)
       ..setDestinationPlace(destination);
 
-    expect(state.modeRoutes, hasLength(1));
-    expect(state.modeRoutes.single.summary, contains('LRT-1'));
+    expect(state.modeRoutes, isNotEmpty);
     expect(
-      state.routes.single.tags,
-      containsAll(['Optimal', 'Fastest', 'Cheapest']),
+      state.modeRoutes.every(
+        (route) => route.legs
+            .where((leg) => leg.transportMode != 'Walk')
+            .every((leg) => leg.transportMode == 'LRT-1'),
+      ),
+      isTrue,
     );
-    expect(state.routes.single.isRecommended, isTrue);
-    expect(state.routes.single.geometry?.first, origin.location);
-    expect(state.routes.single.geometry?.last, destination.location);
+    final selectedRoute = state.routes.first;
+    expect(selectedRoute.dataSource, 'Sakay.ph / DOTC GTFS (2013–2015)');
+    expect(selectedRoute.geometry?.first, origin.location);
+    expect(selectedRoute.geometry?.last, destination.location);
     expect(
       state.routes.single.legs
           .where((leg) => leg.transportMode != 'Walk')
@@ -433,25 +426,22 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
     );
     final origin = Place(
-      id: 'near-bambang',
-      name: 'North of Bambang',
-      area: 'Santa Cruz',
-      type: PlaceType.area,
-      location: const LatLng(14.6122, 120.982),
+      id: 'origin',
+      name: 'North Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.56, 120.98),
     );
     final destination = Place(
-      id: 'near-pedro-gil',
-      name: 'South of Pedro Gil',
-      area: 'Malate',
-      type: PlaceType.area,
-      location: const LatLng(14.5748, 120.9877),
+      id: 'destination',
+      name: 'South Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.57, 120.98),
     );
-    state
-      ..setOriginPlace(origin)
-      ..setDestinationPlace(destination);
-    await tester.pumpAndSettle();
 
     await tester.pumpWidget(
       QuickRouteScope(
@@ -461,16 +451,29 @@ void main() {
         ),
       ),
     );
+    for (
+      var attempt = 0;
+      attempt < 5 && state.isTransitDataLoading;
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    state
+      ..setOriginPlace(origin)
+      ..setDestinationPlace(destination);
+    await tester.pump();
 
     state.selectRoute(state.routes.single);
     await state.setPassengerType('Student');
-    await tester.pumpAndSettle();
+    await tester.pump();
 
     expect(state.selectedRoute.estimatedMinutes, greaterThan(0));
     expect(state.selectedRoute.totalFare, greaterThan(0));
-    expect(state.selectedFare, state.selectedRoute.totalFare * 0.8);
-    await tester.tap(find.text('Fares').last);
-    await tester.pumpAndSettle();
+    expect(state.selectedFare, state.selectedRoute.fareForPassenger('Student'));
+    expect(state.selectedFare, lessThan(state.selectedRoute.totalFare));
+    expect(find.text('Fare comparison'), findsOneWidget);
+    expect(find.text('Per-leg breakdown'), findsOneWidget);
+    expect(find.textContaining('fixture · Effective 2026-09-28'), findsOneWidget);
     expect(find.text('Student'), findsWidgets);
   });
 

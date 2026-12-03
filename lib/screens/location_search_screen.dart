@@ -45,6 +45,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
   final FocusNode _focusNode = FocusNode();
   Timer? _debounce;
   late final PlaceRepository _repository;
+  int _searchRevision = 0;
   List<Place> _results = [];
   PlaceFilter _filter = PlaceFilter.all;
   String? _error;
@@ -73,6 +74,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
 
   void _scheduleSearch() {
     _debounce?.cancel();
+    final requestRevision = ++_searchRevision;
     final query = _controller.text.trim();
     if (query.isEmpty) {
       setState(() {
@@ -88,24 +90,33 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
       _loading = true;
     });
     _debounce = Timer(_repository.debounceDuration, () {
-      _loadMatches(query);
+      _loadMatches(query, requestRevision: requestRevision);
     });
   }
 
-  Future<void> _loadMatches(String query) async {
+  Future<void> _loadMatches(String query, {int? requestRevision}) async {
+    final activeRevision = requestRevision ?? ++_searchRevision;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final matches = await _repository.search(query, filter: _filter);
-      if (!mounted || query != _controller.text.trim()) return;
+      if (!mounted ||
+          activeRevision != _searchRevision ||
+          query != _controller.text.trim()) {
+        return;
+      }
       setState(() {
         _results = matches;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted || query != _controller.text.trim()) return;
+      if (!mounted ||
+          activeRevision != _searchRevision ||
+          query != _controller.text.trim()) {
+        return;
+      }
       setState(() {
         _error = 'Place search is unavailable: $error';
         _loading = false;
@@ -155,6 +166,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _searchRevision++;
     _controller
       ..removeListener(_scheduleSearch)
       ..dispose();
@@ -455,6 +467,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
   late final PlaceRepository _repository;
   Timer? _debounce;
   List<Place> _results = const [];
+  int _searchRevision = 0;
   Place? _selectedArea;
   PlaceFilter _filter = PlaceFilter.all;
   String? _error;
@@ -506,6 +519,8 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
 
   void _closeSearch() {
     if (!mounted) return;
+    _debounce?.cancel();
+    _searchRevision++;
     setState(() {
       _expanded = false;
       _selectedArea = null;
@@ -522,6 +537,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
 
   void _scheduleSearch() {
     _debounce?.cancel();
+    final requestRevision = ++_searchRevision;
     if (_selectedArea != null && _query == _selectedArea!.name) return;
     final query = _query;
     setState(() {
@@ -533,24 +549,29 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
     });
     if (query.isEmpty) return;
     _debounce = Timer(_repository.debounceDuration, () {
-      _loadMatches(query);
+      _loadMatches(query, requestRevision: requestRevision);
     });
   }
 
-  Future<void> _loadMatches(String query) async {
+  Future<void> _loadMatches(String query, {int? requestRevision}) async {
+    final activeRevision = requestRevision ?? ++_searchRevision;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final matches = await _repository.search(query, filter: _filter);
-      if (!mounted || query != _query) return;
+      if (!mounted || activeRevision != _searchRevision || query != _query) {
+        return;
+      }
       setState(() {
         _results = matches;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted || query != _query) return;
+      if (!mounted || activeRevision != _searchRevision || query != _query) {
+        return;
+      }
       setState(() {
         _error = error is PlaceSearchException
             ? error.message
@@ -816,6 +837,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
       completer.complete(null);
     }
     _debounce?.cancel();
+    _searchRevision++;
     _controller
       ..removeListener(_scheduleSearch)
       ..dispose();

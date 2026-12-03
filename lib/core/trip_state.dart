@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/mock_places.dart';
 import '../data/place_repository.dart';
 import '../data/mock_routes.dart' hide DemoRoute, TransportLeg;
+import '../data/local_gtfs_planner.dart';
 import '../services/osrm_routing_service.dart';
 
 typedef DemoRoute = RouteOption;
@@ -40,125 +44,24 @@ const _emptyRoute = DemoRoute(
   isRecommended: false,
 );
 
-const demoRoutes = <DemoRoute>[
-  DemoRoute(
-    id: 'fastest',
-    label: 'FASTEST',
-    title: 'Fastest',
-    estimatedMinutes: 28,
-    totalFare: 24,
-    transfers: 1,
-    walkingDistance: 480,
-    isRecommended: true,
-    legs: [
-      TransportLeg(
-        transportMode: 'Walk',
-        origin: 'Sampaloc, Manila',
-        destination: 'Bambang LRT-1 Station',
-        direction: 'Walk toward Bambang Station',
-        estimatedMinutes: 8,
-        fare: 0,
-        walkingDistance: 480,
-      ),
-      TransportLeg(
-        transportMode: 'LRT-1',
-        origin: 'Bambang',
-        destination: 'Central Terminal',
-        direction: 'Southbound toward Baclaran',
-        estimatedMinutes: 12,
-        fare: 15,
-        stops: 4,
-      ),
-      TransportLeg(
-        transportMode: 'Jeepney',
-        origin: 'Central Terminal',
-        destination: 'Pedro Gil',
-        direction: 'Westbound along Taft Avenue',
-        estimatedMinutes: 8,
-        fare: 9,
-        stops: 3,
-      ),
-    ],
-  ),
-  DemoRoute(
-    id: 'cheapest',
-    label: 'CHEAPEST',
-    title: 'Cheapest',
-    estimatedMinutes: 39,
-    totalFare: 18,
-    transfers: 2,
-    walkingDistance: 620,
-    isRecommended: false,
-    legs: [
-      TransportLeg(
-        transportMode: 'Walk',
-        origin: 'Sampaloc, Manila',
-        destination: 'Jeepney stop',
-        direction: 'Walk toward the nearest jeepney stop',
-        estimatedMinutes: 10,
-        fare: 0,
-        walkingDistance: 620,
-      ),
-      TransportLeg(
-        transportMode: 'Jeepney',
-        origin: 'LRT España',
-        destination: 'Rizal Avenue',
-        direction: 'Southbound',
-        estimatedMinutes: 14,
-        fare: 9,
-        stops: 5,
-      ),
-      TransportLeg(
-        transportMode: 'Jeepney',
-        origin: 'Rizal Avenue',
-        destination: 'Pedro Gil',
-        direction: 'Westbound along Taft Avenue',
-        estimatedMinutes: 15,
-        fare: 9,
-        stops: 6,
-      ),
-    ],
-  ),
-  DemoRoute(
-    id: 'least-walking',
-    label: 'LEAST WALKING',
-    title: 'Least Walking',
-    estimatedMinutes: 34,
-    totalFare: 26,
-    transfers: 0,
-    walkingDistance: 350,
-    isRecommended: false,
-    legs: [
-      TransportLeg(
-        transportMode: 'Walk',
-        origin: 'Sampaloc, Manila',
-        destination: 'Bambang LRT-1 Station',
-        direction: 'Walk toward Bambang Station',
-        estimatedMinutes: 6,
-        fare: 0,
-        walkingDistance: 350,
-      ),
-      TransportLeg(
-        transportMode: 'LRT-1',
-        origin: 'Bambang',
-        destination: 'Pedro Gil',
-        direction: 'Southbound toward Baclaran',
-        estimatedMinutes: 28,
-        fare: 26,
-        stops: 8,
-      ),
-    ],
-  ),
-];
-
 class QuickRouteState extends ChangeNotifier {
-  QuickRouteState({RouteGeometryService? routeGeometryService})
-    : _routeGeometryService = routeGeometryService ?? OsrmRoutingService() {
+  QuickRouteState({
+    RouteGeometryService? routeGeometryService,
+    Future<LocalGtfsPlanner> Function()? gtfsLoader,
+  }) : _routeGeometryService = routeGeometryService ?? OsrmRoutingService(),
+       _gtfsLoader = gtfsLoader ?? LocalGtfsPlanner.loadFromAssets {
     _updateRoutes();
     _load();
+    _transitDataReady = _loadTransitData();
   }
 
   final RouteGeometryService _routeGeometryService;
+  final Future<LocalGtfsPlanner> Function() _gtfsLoader;
+  LocalGtfsPlanner? _gtfsPlanner;
+  Future<void> _transitDataReady = Future<void>.value();
+  bool _isTransitDataLoading = true;
+  String? _transitDataError;
+  bool _isDisposed = false;
   int _routeGeometryRequestId = 0;
   bool _isRouteGeometryLoading = false;
   String? _routeGeometryNotice;
@@ -187,8 +90,8 @@ class QuickRouteState extends ChangeNotifier {
   String _passengerType = 'Regular';
   Set<String> _preferredTransportModes = {
     'LRT-1',
+    'LRT-2',
     'Jeepney',
-    'E-jeep',
     'City bus (PUB)',
   };
   double _maximumWalkingDistance = 600;
@@ -245,6 +148,9 @@ class QuickRouteState extends ChangeNotifier {
   bool get isNavigating => _isNavigating;
   bool get isRouteGeometryLoading => _isRouteGeometryLoading;
   String? get routeGeometryNotice => _routeGeometryNotice;
+  bool get isTransitDataLoading => _isTransitDataLoading;
+  String? get transitDataError => _transitDataError;
+  Future<void> get transitDataReady => _transitDataReady;
   bool get showRouteDetails => _showRouteDetails;
   int get navigationStepIndex => _navigationStepIndex;
   List<TripHistoryItem> get tripHistory => List.unmodifiable(_tripHistory);
@@ -263,22 +169,27 @@ class QuickRouteState extends ChangeNotifier {
   List<LatLng> get selectedRouteGeometry =>
       hasActiveTrip ? _selectedRoute.geometry ?? const [] : const [];
 
-  double get selectedFare => fareFor(_selectedRoute.totalFare);
-
-  double fareFor(double regularFare) => _passengerType == 'Regular'
-      ? regularFare
-      : (regularFare * 0.8).roundToDouble();
+  double? get selectedFare => _selectedRoute.fareForPassenger(_passengerType);
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
-    _passengerType = prefs.getString(_passengerKey) ?? 'Regular';
+    if (_isDisposed) return;
+    _passengerType = _canonicalPassengerType(
+      prefs.getString(_passengerKey) ?? 'Regular',
+    );
     final storedModes = prefs.getStringList(_transportModesKey);
     if (storedModes != null) {
-      _preferredTransportModes = storedModes.toSet();
+      final supportedModes = storedModes
+          .where(_supportedModes.contains)
+          .toSet();
+      _preferredTransportModes =
+          storedModes.isNotEmpty && supportedModes.isEmpty
+          ? Set<String>.from(_supportedModes)
+          : supportedModes;
     } else {
       _preferredTransportModes = switch (prefs.getString(_transportKey)) {
         'LRT' => {'LRT-1'},
-        'Jeep / E-jeep' => {'Jeepney', 'E-jeep'},
+        'Jeep / E-jeep' => {'Jeepney'},
         'Bus' => {'City bus (PUB)'},
         _ => _preferredTransportModes,
       };
@@ -453,7 +364,7 @@ class QuickRouteState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
       _savedPlacesKey,
-      _savedPlaces.map((saved) => saved.id).toList(),
+      _savedPlaces.map(_serializePlace).toList(),
     );
   }
 
@@ -468,7 +379,7 @@ class QuickRouteState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
       _recentPlacesKey,
-      _recentPlaces.map((recent) => recent.id).toList(),
+      _recentPlaces.map(_serializePlace).toList(),
     );
   }
 
@@ -482,7 +393,86 @@ class QuickRouteState extends ChangeNotifier {
 
   List<Place> _placesByIds(List<String> ids) {
     final placesById = {for (final place in mockPlaces) place.id: place};
-    return [for (final id in ids) ?placesById[id]];
+    return [
+      for (final value in ids) ?(placesById[value] ?? _decodePlace(value)),
+    ];
+  }
+
+  String _serializePlace(Place place) => jsonEncode({
+    'id': place.id,
+    'name': place.name,
+    'area': place.area,
+    'type': place.type.name,
+    'latitude': place.location.latitude,
+    'longitude': place.location.longitude,
+    'transportModes': place.transportModes,
+    'accessibility': place.accessibility,
+    'distanceKm': place.distanceKm,
+  });
+
+  Place? _decodePlace(String value) {
+    if (!value.trimLeft().startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Stored place is not an object.');
+      }
+      final id = decoded['id'];
+      final name = decoded['name'];
+      final area = decoded['area'];
+      final typeName = decoded['type'];
+      final latitude = decoded['latitude'];
+      final longitude = decoded['longitude'];
+      final transportModes = decoded['transportModes'];
+      final accessibility = decoded['accessibility'];
+      final distanceKm = decoded['distanceKm'];
+      if (id is! String ||
+          id.isEmpty ||
+          name is! String ||
+          name.isEmpty ||
+          area is! String ||
+          area.isEmpty ||
+          typeName is! String ||
+          latitude is! num ||
+          !latitude.isFinite ||
+          longitude is! num ||
+          !longitude.isFinite ||
+          (transportModes != null &&
+              (transportModes is! List ||
+                  transportModes.any((mode) => mode is! String))) ||
+          (accessibility != null && accessibility is! String) ||
+          (distanceKm != null &&
+              (distanceKm is! num || !distanceKm.isFinite))) {
+        throw const FormatException('Stored place has invalid fields.');
+      }
+      final type = PlaceType.values.firstWhere(
+        (candidate) => candidate.name == typeName,
+        orElse: () =>
+            throw const FormatException('Stored place has an unknown type.'),
+      );
+      final point = LatLng(latitude.toDouble(), longitude.toDouble());
+      if (point.latitude < -90 ||
+          point.latitude > 90 ||
+          point.longitude < -180 ||
+          point.longitude > 180) {
+        throw const FormatException('Stored place has invalid coordinates.');
+      }
+      return Place(
+        id: id,
+        name: name,
+        area: area,
+        type: type,
+        location: point,
+        transportModes: transportModes == null
+            ? const []
+            : List<String>.unmodifiable(transportModes.whereType<String>()),
+        accessibility: accessibility is String ? accessibility : null,
+        distanceKm: distanceKm is num ? distanceKm.toDouble() : null,
+      );
+    } on FormatException catch (error) {
+      debugPrint('QuickRoute skipped an invalid saved place: $error');
+      return null;
+    }
   }
 
   void setOriginPlace(Place? place) {
@@ -535,48 +525,22 @@ class QuickRouteState extends ChangeNotifier {
       return;
     }
 
-    final modeOptions =
-        [
-              for (final mode in _supportedModes)
-                ?_buildModeRoute(origin, destination, mode),
-            ]
-            .where((route) => route.walkingDistance <= _maximumWalkingDistance)
-            .toList();
-    final mixedRoute = _buildMixedModeRoute(
-      origin,
-      destination,
-      firstMode: 'City bus (PUB)',
-      secondMode: 'Jeepney',
-    );
-    if (mixedRoute != null &&
-        mixedRoute.walkingDistance <= _maximumWalkingDistance) {
-      modeOptions.add(mixedRoute);
+    final planner = _gtfsPlanner;
+    if (planner == null) {
+      _routes = const [];
+      _modeRoutes = const [];
+      _selectedRoute = _emptyRoute;
+      notifyListeners();
+      return;
     }
-    final tripDistance = const Distance().as(
-      LengthUnit.Kilometer,
-      origin.location,
-      destination.location,
-    );
-    if (modeOptions.isEmpty &&
-        tripDistance * 1000 <= _maximumWalkingDistance &&
-        tripDistance <= 3.5) {
-      modeOptions.add(_buildWalkingRoute(origin, destination));
-    }
-    _modeRoutes = modeOptions;
-
-    final uniqueRoutes = <String, DemoRoute>{};
-    for (final route in modeOptions) {
-      uniqueRoutes.putIfAbsent(_routeSignature(route), () => route);
-    }
-    final generatedRoutes = generateMockRoutes(
+    final candidates = planner.plan(
       origin: origin,
       destination: destination,
       maximumWalkingDistance: _maximumWalkingDistance,
       departureTime: _departureTimeForChoice(),
+      allowedModes: _preferredTransportModes,
     );
-    final candidates = generatedRoutes.isNotEmpty
-        ? generatedRoutes
-        : uniqueRoutes.values.toList();
+    _modeRoutes = candidates;
     if (candidates.isEmpty) {
       _routes = const [];
       _selectedRoute = _emptyRoute;
@@ -594,7 +558,7 @@ class QuickRouteState extends ChangeNotifier {
         break;
       }
     }
-    _routes = rankMockRoutes(candidates, passengerType: _passengerType);
+    _routes = rankRoutes(candidates, passengerType: _passengerType);
     _selectedRoute = _routes.firstWhere(
       (route) => route.tags.contains(previousRanking ?? 'Optimal'),
       orElse: () => _routes.firstWhere(
@@ -611,658 +575,27 @@ class QuickRouteState extends ChangeNotifier {
     _loadSelectedRouteGeometry();
   }
 
-  DemoRoute? _buildModeRoute(Place origin, Place destination, String mode) {
-    final boardingOptions = _nearbyTransitPlaces(origin, mode);
-    final alightingOptions = _nearbyTransitPlaces(destination, mode);
-    final pairs =
-        <
-          ({
-            Place boarding,
-            Place alighting,
-            int startWalk,
-            int endWalk,
-            double rideDistanceKm,
-            int score,
-          })
-        >[];
-    for (final boarding in boardingOptions) {
-      for (final alighting in alightingOptions) {
-        if (boarding.id == alighting.id) continue;
-        final rideDistanceKm = const Distance().as(
-          LengthUnit.Kilometer,
-          boarding.location,
-          alighting.location,
-        );
-        if (rideDistanceKm < 0.25) continue;
-        final startWalk = _distanceMeters(origin.location, boarding.location);
-        final endWalk = _distanceMeters(
-          alighting.location,
-          destination.location,
-        );
-        pairs.add((
-          boarding: boarding,
-          alighting: alighting,
-          startWalk: startWalk,
-          endWalk: endWalk,
-          rideDistanceKm: rideDistanceKm,
-          score: startWalk + endWalk,
-        ));
-      }
+  Future<void> _loadTransitData() async {
+    try {
+      _gtfsPlanner = await _gtfsLoader();
+    } on TransitDataException catch (error) {
+      _transitDataError = error.message;
+      debugPrint('GTFS data unavailable: ${error.message}');
+    } on Exception catch (error) {
+      _transitDataError = 'Local transit data could not be loaded: $error';
+      debugPrint('GTFS data unavailable: $error');
     }
-    if (pairs.isEmpty) return null;
-    pairs.sort((a, b) => a.score.compareTo(b.score));
-    final pair = pairs.first;
-    final boarding = pair.boarding;
-    final alighting = pair.alighting;
-    final startWalk = pair.startWalk;
-    final endWalk = pair.endWalk;
-    final transfer = _transferPlace(
-      boarding.location,
-      alighting.location,
-      mode,
-      excludedIds: {boarding.id, alighting.id},
-      tripDistanceKm: pair.rideDistanceKm,
-    );
-    final rideStops = transfer == null
-        ? [boarding, alighting]
-        : [boarding, transfer, alighting];
-    final rideLegs = <TransportLeg>[];
-    var rideMinutes = 0;
-    var totalFare = 0.0;
-    for (var index = 0; index < rideStops.length - 1; index++) {
-      final from = rideStops[index];
-      final to = rideStops[index + 1];
-      final segmentDistance = const Distance().as(
-        LengthUnit.Kilometer,
-        from.location,
-        to.location,
-      );
-      final intermediateStops = _transitStopsAlong(
-        from.location,
-        to.location,
-        mode: mode,
-        excludedIds: {from.id, to.id},
-      );
-      final segmentStops = mode == 'LRT-1'
-          ? intermediateStops.length + 1
-          : (segmentDistance / 0.55).ceil().clamp(1, 20).toInt();
-      final minutes = _rideMinutes(mode, segmentDistance, segmentStops);
-      final fare = _rideFare(mode, segmentDistance, segmentStops);
-      final geometry = _routeGeometry(
-        from.location,
-        to.location,
-        mode: mode,
-        intermediateStops: intermediateStops,
-      );
-      rideMinutes += minutes;
-      totalFare += fare;
-      rideLegs.add(
-        TransportLeg(
-          transportMode: mode,
-          origin: from.name,
-          destination: to.name,
-          direction: _rideDirection(mode, from, to),
-          estimatedMinutes: minutes,
-          fare: fare,
-          stops: segmentStops,
-          originPlace: from,
-          destinationPlace: to,
-          geometry: geometry,
-          intermediateStops: intermediateStops,
-        ),
-      );
-    }
-
-    final legs = <TransportLeg>[];
-    if (startWalk >= _minimumAccessWalk) {
-      final geometry = _routeGeometry(
-        origin.location,
-        boarding.location,
-        mode: 'Walk',
-      );
-      legs.add(
-        TransportLeg(
-          transportMode: 'Walk',
-          origin: origin.name,
-          destination: boarding.name,
-          direction: 'Walk to ${boarding.name}',
-          estimatedMinutes: (startWalk / 70).ceil(),
-          fare: 0,
-          originPlace: origin,
-          destinationPlace: boarding,
-          walkingDistance: startWalk,
-          geometry: geometry,
-        ),
-      );
-    }
-    legs.addAll(rideLegs);
-    if (endWalk >= _minimumAccessWalk) {
-      final geometry = _routeGeometry(
-        alighting.location,
-        destination.location,
-        mode: 'Walk',
-      );
-      legs.add(
-        TransportLeg(
-          transportMode: 'Walk',
-          origin: alighting.name,
-          destination: destination.name,
-          direction: 'Walk from ${alighting.name} to ${destination.name}',
-          estimatedMinutes: (endWalk / 70).ceil(),
-          fare: 0,
-          originPlace: alighting,
-          destinationPlace: destination,
-          walkingDistance: endWalk,
-          geometry: geometry,
-        ),
-      );
-    }
-
-    if (!_hasValidAccessWalks(legs)) return null;
-    final walkingDistance = startWalk + endWalk;
-    final waitMinutes = mode == 'LRT-1' ? 5 : 3;
-    final transfers = rideLegs.length - 1;
-    final walkingMinutes = legs
-        .where((leg) => leg.transportMode == 'Walk')
-        .fold<int>(0, (total, leg) => total + leg.estimatedMinutes);
-    final totalMinutes =
-        rideMinutes + walkingMinutes + waitMinutes + transfers * 4;
-    final path = _joinedGeometry(legs);
-    final route = DemoRoute(
-      id: 'mode-${mode.toLowerCase().replaceAll(RegExp('[^a-z0-9]+'), '-')}',
-      label: mode.toUpperCase(),
-      title: '$mode option',
-      legs: legs,
-      estimatedMinutes: totalMinutes,
-      totalFare: totalFare,
-      transfers: transfers,
-      walkingDistance: walkingDistance,
-      isRecommended: false,
-      originPlace: origin,
-      destinationPlace: destination,
-      geometry: path,
-      tags: const {'Sample data'},
-    );
-    return _hasValidRoute(route, modes: {mode}) ? route : null;
+    if (_isDisposed) return;
+    _isTransitDataLoading = false;
+    _updateRoutes();
   }
 
-  DemoRoute? _buildMixedModeRoute(
-    Place origin,
-    Place destination, {
-    required String firstMode,
-    required String secondMode,
-  }) {
-    final boardings = _nearbyTransitPlaces(origin, firstMode);
-    final alightings = _nearbyTransitPlaces(destination, secondMode);
-    final transfers = mockPlaces.where(
-      (place) =>
-          (place.type == PlaceType.stop || place.type == PlaceType.station) &&
-          _supportsMode(place, firstMode) &&
-          _supportsMode(place, secondMode),
-    );
-    final tripLongitude =
-        destination.location.longitude - origin.location.longitude;
-    final tripLatitude =
-        destination.location.latitude - origin.location.latitude;
-    final tripLengthSquared =
-        tripLongitude * tripLongitude + tripLatitude * tripLatitude;
-    ({Place boarding, Place transfer, Place alighting, int walk})? best;
-    for (final boarding in boardings) {
-      for (final transfer in transfers) {
-        if (transfer.id == boarding.id) continue;
-        if (tripLengthSquared == 0) continue;
-        final transferLongitude =
-            transfer.location.longitude - origin.location.longitude;
-        final transferLatitude =
-            transfer.location.latitude - origin.location.latitude;
-        final progress =
-            (transferLongitude * tripLongitude +
-                transferLatitude * tripLatitude) /
-            tripLengthSquared;
-        final offsetMeters =
-            (transferLongitude * tripLatitude -
-                    transferLatitude * tripLongitude)
-                .abs() *
-            111000;
-        if (progress < 0.1 || progress > 0.9 || offsetMeters > 600) continue;
-        for (final alighting in alightings) {
-          if (alighting.id == boarding.id || alighting.id == transfer.id) {
-            continue;
-          }
-          final startWalk = _distanceMeters(origin.location, boarding.location);
-          final endWalk = _distanceMeters(
-            alighting.location,
-            destination.location,
-          );
-          final totalWalk = startWalk + endWalk;
-          final firstLegDistance = const Distance().as(
-            LengthUnit.Kilometer,
-            boarding.location,
-            transfer.location,
-          );
-          final secondLegDistance = const Distance().as(
-            LengthUnit.Kilometer,
-            transfer.location,
-            alighting.location,
-          );
-          if (startWalk < _minimumAccessWalk ||
-              startWalk > _maximumAccessWalk ||
-              endWalk < _minimumAccessWalk ||
-              endWalk > _maximumAccessWalk ||
-              firstLegDistance < 0.25 ||
-              secondLegDistance < 0.25 ||
-              totalWalk > _maximumWalkingDistance) {
-            continue;
-          }
-          final candidate = (
-            boarding: boarding,
-            transfer: transfer,
-            alighting: alighting,
-            walk: totalWalk,
-          );
-          if (best == null || candidate.walk < best.walk) best = candidate;
-        }
-      }
-    }
-    if (best == null) return null;
-
-    final legs = <TransportLeg>[];
-    final startWalk = _distanceMeters(origin.location, best.boarding.location);
-    final endWalk = _distanceMeters(
-      best.alighting.location,
-      destination.location,
-    );
-    legs.add(
-      TransportLeg(
-        transportMode: 'Walk',
-        origin: origin.name,
-        destination: best.boarding.name,
-        direction: 'Walk to ${best.boarding.name}',
-        estimatedMinutes: (startWalk / 70).ceil(),
-        fare: 0,
-        walkingDistance: startWalk,
-        originPlace: origin,
-        destinationPlace: best.boarding,
-        geometry: _routeGeometry(
-          origin.location,
-          best.boarding.location,
-          mode: 'Walk',
-        ),
-      ),
-    );
-    var totalFare = 0.0;
-    for (final (mode, from, to) in [
-      (firstMode, best.boarding, best.transfer),
-      (secondMode, best.transfer, best.alighting),
-    ]) {
-      final distanceKm = const Distance().as(
-        LengthUnit.Kilometer,
-        from.location,
-        to.location,
-      );
-      if (distanceKm < 0.25) return null;
-      final stops = _transitStopsAlong(
-        from.location,
-        to.location,
-        mode: mode,
-        excludedIds: {from.id, to.id},
-      );
-      final stopCount = stops.length + 1;
-      final fare = _rideFare(mode, distanceKm, stopCount);
-      totalFare += fare;
-      legs.add(
-        TransportLeg(
-          transportMode: mode,
-          origin: from.name,
-          destination: to.name,
-          direction: _rideDirection(mode, from, to),
-          estimatedMinutes: _rideMinutes(mode, distanceKm, stopCount),
-          fare: fare,
-          stops: stopCount,
-          originPlace: from,
-          destinationPlace: to,
-          geometry: _routeGeometry(
-            from.location,
-            to.location,
-            mode: mode,
-            intermediateStops: stops,
-          ),
-          intermediateStops: stops,
-        ),
-      );
-    }
-    legs.add(
-      TransportLeg(
-        transportMode: 'Walk',
-        origin: best.alighting.name,
-        destination: destination.name,
-        direction: 'Walk from ${best.alighting.name} to ${destination.name}',
-        estimatedMinutes: (endWalk / 70).ceil(),
-        fare: 0,
-        walkingDistance: endWalk,
-        originPlace: best.alighting,
-        destinationPlace: destination,
-        geometry: _routeGeometry(
-          best.alighting.location,
-          destination.location,
-          mode: 'Walk',
-        ),
-      ),
-    );
-    final minutes =
-        legs.fold<int>(0, (total, leg) => total + leg.estimatedMinutes) + 7;
-    final route = DemoRoute(
-      id: 'mode-bus-jeepney',
-      label: 'CITY BUS · JEEPNEY',
-      title: 'City bus + Jeepney option',
-      legs: legs,
-      estimatedMinutes: minutes,
-      totalFare: totalFare,
-      transfers: 1,
-      walkingDistance: best.walk,
-      isRecommended: false,
-      originPlace: origin,
-      destinationPlace: destination,
-      geometry: _joinedGeometry(legs),
-      tags: const {'Sample data'},
-    );
-    return _hasValidRoute(route, modes: {firstMode, secondMode}) ? route : null;
-  }
-
-  DemoRoute _buildWalkingRoute(Place origin, Place destination) {
-    final distance = _distanceMeters(origin.location, destination.location);
-    final geometry = _routeGeometry(
-      origin.location,
-      destination.location,
-      mode: 'Walk',
-    );
-    final leg = TransportLeg(
-      transportMode: 'Walk',
-      origin: origin.name,
-      destination: destination.name,
-      direction: 'Walk to ${destination.name}',
-      estimatedMinutes: (distance / 70).ceil(),
-      fare: 0,
-      walkingDistance: distance,
-      originPlace: origin,
-      destinationPlace: destination,
-      geometry: geometry,
-    );
-    return DemoRoute(
-      id: 'mode-walk',
-      label: 'WALK',
-      title: 'Walking route',
-      legs: [leg],
-      estimatedMinutes: leg.estimatedMinutes,
-      totalFare: 0,
-      transfers: 0,
-      walkingDistance: distance,
-      isRecommended: false,
-      originPlace: origin,
-      destinationPlace: destination,
-      geometry: geometry,
-      tags: const {'Sample data'},
-    );
-  }
-
-  List<Place> _nearbyTransitPlaces(Place endpoint, String mode) {
-    final candidates = <({Place place, int distance})>[];
-    for (final place in mockPlaces) {
-      if ((place.type != PlaceType.station && place.type != PlaceType.stop) ||
-          !_supportsMode(place, mode)) {
-        continue;
-      }
-      final distance = _distanceMeters(endpoint.location, place.location);
-      if (distance >= _minimumAccessWalk && distance <= _maximumAccessWalk) {
-        candidates.add((place: place, distance: distance));
-      }
-    }
-    candidates.sort((a, b) => a.distance.compareTo(b.distance));
-    return candidates.map((candidate) => candidate.place).toList();
-  }
-
-  Place? _transferPlace(
-    LatLng origin,
-    LatLng destination,
-    String mode, {
-    required Set<String> excludedIds,
-    required double tripDistanceKm,
-  }) {
-    if (tripDistanceKm < 4.5 || mode == 'LRT-1') return null;
-    final dx = destination.longitude - origin.longitude;
-    final dy = destination.latitude - origin.latitude;
-    final lengthSquared = dx * dx + dy * dy;
-    if (lengthSquared == 0) return null;
-    final candidates = <({Place place, double progress, double offset})>[];
-    for (final place in mockPlaces) {
-      if (excludedIds.contains(place.id) ||
-          place.type != PlaceType.stop ||
-          !_supportsMode(place, mode)) {
-        continue;
-      }
-      final px = place.location.longitude - origin.longitude;
-      final py = place.location.latitude - origin.latitude;
-      final progress = (px * dx + py * dy) / lengthSquared;
-      if (progress < 0.3 || progress > 0.7) continue;
-      final offsetMeters = (px * dy - py * dx).abs() * 111000;
-      if (offsetMeters > 300) continue;
-      candidates.add((place: place, progress: progress, offset: offsetMeters));
-    }
-    if (candidates.isEmpty) return null;
-    candidates.sort((a, b) => a.offset.compareTo(b.offset));
-    return candidates.first.place;
-  }
-
-  List<Place> _transitStopsAlong(
-    LatLng origin,
-    LatLng destination, {
-    required String mode,
-    required Set<String> excludedIds,
-  }) {
-    final dx = destination.longitude - origin.longitude;
-    final dy = destination.latitude - origin.latitude;
-    final lengthSquared = dx * dx + dy * dy;
-    if (lengthSquared == 0) return const [];
-    final ranked = <({Place place, double progress, double offset})>[];
-    for (final place in mockPlaces) {
-      if (excludedIds.contains(place.id) ||
-          (place.type != PlaceType.station && place.type != PlaceType.stop) ||
-          !_supportsMode(place, mode)) {
-        continue;
-      }
-      final px = place.location.longitude - origin.longitude;
-      final py = place.location.latitude - origin.latitude;
-      final progress = (px * dx + py * dy) / lengthSquared;
-      if (progress <= 0.08 || progress >= 0.92) continue;
-      final offsetMeters = (px * dy - py * dx).abs() * 111000;
-      if (offsetMeters > 300) continue;
-      ranked.add((place: place, progress: progress, offset: offsetMeters));
-    }
-    ranked.sort((a, b) => a.progress.compareTo(b.progress));
-    return ranked.map((entry) => entry.place).toList();
-  }
-
-  List<LatLng> _routeGeometry(
-    LatLng origin,
-    LatLng destination, {
-    required String mode,
-    List<Place> intermediateStops = const [],
-  }) {
-    final dx = destination.longitude - origin.longitude;
-    final dy = destination.latitude - origin.latitude;
-    final lengthSquared = dx * dx + dy * dy;
-    final anchors = <({LatLng location, double progress, double offset})>[];
-    if (lengthSquared > 0) {
-      for (final place in mockPlaces) {
-        if (!_streetWaypointIds.contains(place.id)) continue;
-        final px = place.location.longitude - origin.longitude;
-        final py = place.location.latitude - origin.latitude;
-        final progress = (px * dx + py * dy) / lengthSquared;
-        if (progress <= 0.06 || progress >= 0.94) continue;
-        final offsetMeters = (px * dy - py * dx).abs() * 111000;
-        if (offsetMeters <= 350) {
-          anchors.add((
-            location: place.location,
-            progress: progress,
-            offset: offsetMeters,
-          ));
-        }
-      }
-    }
-    anchors.sort((a, b) {
-      final offsetOrder = a.offset.compareTo(b.offset);
-      return offsetOrder == 0 ? a.progress.compareTo(b.progress) : offsetOrder;
-    });
-    final selectedAnchors = anchors.take(mode == 'LRT-1' ? 3 : 2).toList()
-      ..sort((a, b) => a.progress.compareTo(b.progress));
-    final orderedPoints = <({LatLng location, double progress})>[
-      for (final anchor in selectedAnchors)
-        (location: anchor.location, progress: anchor.progress),
-      for (final stop in intermediateStops)
-        if (lengthSquared > 0)
-          (
-            location: stop.location,
-            progress:
-                ((stop.location.longitude - origin.longitude) * dx +
-                    (stop.location.latitude - origin.latitude) * dy) /
-                lengthSquared,
-          ),
-    ]..sort((a, b) => a.progress.compareTo(b.progress));
-    final points = <LatLng>[origin];
-    for (final point in orderedPoints) {
-      if (points.last != point.location) points.add(point.location);
-    }
-    if (points.last != destination) points.add(destination);
-    return points;
-  }
-
-  bool _hasValidAccessWalks(List<TransportLeg> legs) {
-    if (legs.isEmpty ||
-        legs.first.transportMode != 'Walk' ||
-        legs.last.transportMode != 'Walk') {
-      return false;
-    }
-    for (final leg in [legs.first, legs.last]) {
-      final distance = leg.walkingDistance;
-      if (distance == null ||
-          distance < _minimumAccessWalk ||
-          distance > _maximumAccessWalk) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool _hasValidRoute(DemoRoute route, {required Set<String> modes}) {
-    if (route.originPlace == null ||
-        route.destinationPlace == null ||
-        route.legs.length < 3 ||
-        route.legs.first.transportMode != 'Walk' ||
-        route.legs.last.transportMode != 'Walk') {
-      return false;
-    }
-    if (!_hasValidAccessWalks(route.legs)) return false;
-    final rideLegs = route.legs
-        .where((leg) => leg.transportMode != 'Walk')
-        .toList();
-    if (rideLegs.isEmpty ||
-        rideLegs.any(
-          (leg) =>
-              !modes.contains(leg.transportMode) ||
-              leg.originPlace == null ||
-              leg.destinationPlace == null ||
-              leg.originPlace!.id == leg.destinationPlace!.id,
-        )) {
-      return false;
-    }
-    final totalWalking = route.legs
-        .where((leg) => leg.transportMode == 'Walk')
-        .fold<int>(0, (total, leg) => total + (leg.walkingDistance ?? 0));
-    final totalFare = rideLegs.fold<double>(
-      0,
-      (total, leg) => total + leg.fare,
-    );
-    final rideMode = rideLegs.first.transportMode;
-    final expectedMinutes =
-        route.legs.fold<int>(0, (total, leg) => total + leg.estimatedMinutes) +
-        (rideMode == 'LRT-1' ? 5 : 3) +
-        route.transfers * 4;
-    return route.geometry != null &&
-        route.geometry!.length >= 2 &&
-        route.geometry!.first == route.originPlace!.location &&
-        route.geometry!.last == route.destinationPlace!.location &&
-        totalWalking == route.walkingDistance &&
-        (totalFare - route.totalFare).abs() < 0.01 &&
-        route.transfers == rideLegs.length - 1 &&
-        route.estimatedMinutes == expectedMinutes &&
-        rideLegs.every(
-          (leg) =>
-              leg.originPlace!.type == PlaceType.station ||
-              leg.originPlace!.type == PlaceType.stop,
-        ) &&
-        rideLegs.every(
-          (leg) =>
-              leg.destinationPlace!.type == PlaceType.station ||
-              leg.destinationPlace!.type == PlaceType.stop,
-        ) &&
-        rideLegs.every(
-          (leg) =>
-              _supportsMode(leg.originPlace!, leg.transportMode) &&
-              _supportsMode(leg.destinationPlace!, leg.transportMode),
-        );
-  }
-
-  static const _minimumAccessWalk = 100;
-  static const _maximumAccessWalk = 400;
-
-  bool _supportsMode(Place place, String mode) => switch (mode) {
-    'LRT-1' => place.transportModes.contains('LRT-1'),
-    'Jeepney' => place.transportModes.any(
-      (value) =>
-          value.toLowerCase().contains('jeep') &&
-          !value.toLowerCase().contains('e-jeep'),
-    ),
-    'E-jeep' => place.transportModes.any(
-      (value) => value.toLowerCase().contains('e-jeep'),
-    ),
-    'City bus (PUB)' => place.transportModes.any(
-      (value) => value.toLowerCase().contains('bus'),
-    ),
-    _ => false,
-  };
-
-  int _rideMinutes(String mode, double distanceKm, int stops) {
-    final rate = switch (mode) {
-      'LRT-1' => 2.2,
-      'Jeepney' => 5.4,
-      'E-jeep' => 5.8,
-      _ => 5.2,
-    };
-    final base = mode == 'LRT-1' ? 4 : 6;
-    return (base + distanceKm * rate + stops * (mode == 'LRT-1' ? 1.4 : 0.5))
-        .round()
-        .clamp(2, 100)
-        .toInt();
-  }
-
-  double _rideFare(String mode, double distanceKm, int stops) {
-    final fare = switch (mode) {
-      'LRT-1' => 15 + stops * 1.5,
-      'Jeepney' => 13 + (distanceKm > 4 ? (distanceKm - 4) * 1.2 : 0),
-      'E-jeep' => 15 + (distanceKm > 4 ? (distanceKm - 4) * 1.4 : 0),
-      _ => 15 + (distanceKm > 4 ? (distanceKm - 4) * 1.5 : 0),
-    };
-    return fare.clamp(13, 40).toDouble();
-  }
-
-  String _rideDirection(String mode, Place origin, Place destination) {
-    if (mode == 'LRT-1') {
-      final direction = origin.location.latitude > destination.location.latitude
-          ? 'southbound toward Baclaran'
-          : 'northbound toward FPJ';
-      return 'Ride LRT-1 $direction';
-    }
-    return 'Ride $mode toward ${destination.area}';
+  Future<void> retryTransitData() {
+    _isTransitDataLoading = true;
+    _transitDataError = null;
+    notifyListeners();
+    _transitDataReady = _loadTransitData();
+    return _transitDataReady;
   }
 
   int _distanceMeters(LatLng first, LatLng second) =>
@@ -1283,7 +616,6 @@ class QuickRouteState extends ChangeNotifier {
     for (final leg in route.legs) {
       final profile = switch (leg.transportMode) {
         'Walk' => OsrmProfile.walking,
-        'Jeepney' || 'E-jeep' || 'City bus (PUB)' => OsrmProfile.driving,
         _ => null,
       };
       final path = leg.path;
@@ -1318,7 +650,7 @@ class QuickRouteState extends ChangeNotifier {
     _selectedRoute = updatedRoute;
     _isRouteGeometryLoading = false;
     _routeGeometryNotice = hasFailure
-        ? 'Some lines are approximate because OSRM routing is unavailable'
+        ? 'Some walking lines are approximate because OSRM is unavailable'
               '${failureMessage == null ? '.' : ': $failureMessage'}'
         : null;
     notifyListeners();
@@ -1326,6 +658,7 @@ class QuickRouteState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
     _routeGeometryRequestId++;
     super.dispose();
   }
@@ -1373,29 +706,22 @@ class QuickRouteState extends ChangeNotifier {
 
   static const _supportedModes = [
     'LRT-1',
+    'LRT-2',
     'Jeepney',
-    'E-jeep',
     'City bus (PUB)',
   ];
-  static const _streetWaypointIds = {
-    'taft-avenue',
-    'rizal-avenue',
-    'pedro-gil-street',
-    'recto-avenue',
-    'lawton',
-  };
 
   Future<void> setPassengerType(String value) async {
-    _passengerType = value;
+    _passengerType = _canonicalPassengerType(value);
     _updateRoutes();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_passengerKey, value);
+    await prefs.setString(_passengerKey, _passengerType);
   }
 
   Future<void> setPreferredTransport(String value) async {
     final modes = switch (value) {
       'LRT' => {'LRT-1'},
-      'Jeep / E-jeep' => {'Jeepney', 'E-jeep'},
+      'Jeep / E-jeep' => {'Jeepney'},
       'Bus' => {'City bus (PUB)'},
       _ => _preferredTransportModes,
     };
@@ -1524,3 +850,9 @@ class QuickRouteScope extends InheritedNotifier<QuickRouteState> {
     return scope!.notifier!;
   }
 }
+
+String _canonicalPassengerType(String value) => switch (value) {
+  'Regular' || 'Student' || 'Senior' || 'PWD' => value,
+  'PWD / Senior' || 'PWD / Senior Citizen' => 'PWD',
+  _ => throw ArgumentError.value(value, 'value', 'Unsupported passenger type'),
+};

@@ -4,6 +4,13 @@ import 'package:flutter/services.dart';
 import '../../core/trip_state.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
 
+const _gtfsDisclaimer =
+    'Routes come from Sakay.ph / DOTC GTFS (2013–2015) and may be outdated. '
+    'The displayed departure is your selected leave time, not a live departure. '
+    'Travel times, headway waits, and fares are estimates. No live traffic or '
+    'service status is used; verify current routes and fares with operators. '
+    'Up to 10 matches are shown; rankings compare those results only.';
+
 class TripDetailsSheet extends StatefulWidget {
   const TripDetailsSheet({
     super.key,
@@ -85,15 +92,7 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        child: _NoTripState(
-                          hasPlannedTrip: state.hasPlannedTrip,
-                          onEditLocation: widget.onEditLocation,
-                          onClearTrip: state.clearTrip,
-                          onTryNearbyStops:
-                              widget.onTryNearbyStops ?? widget.onEditLocation,
-                          onWalkPartway:
-                              widget.onWalkPartway ?? widget.onEditLocation,
-                        ),
+                        child: _noTripContent(state),
                       ),
                     ),
                 ],
@@ -128,20 +127,51 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                child: _NoTripState(
-                  hasPlannedTrip: state.hasPlannedTrip,
-                  onEditLocation: widget.onEditLocation,
-                  onClearTrip: state.clearTrip,
-                  onTryNearbyStops:
-                      widget.onTryNearbyStops ?? widget.onEditLocation,
-                  onWalkPartway: widget.onWalkPartway ?? widget.onEditLocation,
-                ),
+                child: _noTripContent(state),
               ),
             ),
         ],
       ),
     ),
   );
+
+  Widget _noTripContent(QuickRouteState state) {
+    final transitError = state.transitDataError;
+    if (state.hasPlannedTrip && state.isTransitDataLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 12),
+            Text('Loading local GTFS routes and fare rules…'),
+          ],
+        ),
+      );
+    }
+    if (state.hasPlannedTrip && transitError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Transit data unavailable: $transitError'),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: state.retryTransitData,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry loading transit data'),
+          ),
+        ],
+      );
+    }
+    return _NoTripState(
+      hasPlannedTrip: state.hasPlannedTrip,
+      onEditLocation: widget.onEditLocation,
+      onClearTrip: state.clearTrip,
+      onTryNearbyStops: widget.onTryNearbyStops ?? widget.onEditLocation,
+      onWalkPartway: widget.onWalkPartway ?? widget.onEditLocation,
+    );
+  }
 
   Widget _panelHeader({required bool mobile}) => Container(
     color: const Color(0xFFFFF9F0),
@@ -195,16 +225,6 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
             style: const TextStyle(color: Color(0xFF963F4C), fontSize: 12),
           ),
         ),
-      if (state.selectedRoute.legs.any(
-        (leg) => leg.transportMode != 'Walk' && leg.transportMode != 'LRT-1',
-      ))
-        const Padding(
-          padding: EdgeInsets.only(bottom: 8),
-          child: Text(
-            'Driving road geometry is approximate and does not include live traffic.',
-            style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
-          ),
-        ),
       state.showRouteDetails
           ? RouteDetailView(state: state)
           : RouteCardList(state: state),
@@ -238,13 +258,14 @@ class _NoTripState extends StatelessWidget {
       ),
       const SizedBox(height: 8),
       Text(
-        hasPlannedTrip ? 'No sample routes available' : 'Plan your next trip',
+        hasPlannedTrip ? 'No GTFS routes found' : 'Plan your next trip',
         style: Theme.of(context).textTheme.titleLarge,
       ),
       const SizedBox(height: 4),
       Text(
         hasPlannedTrip
-            ? 'Try another pair of places or increase the walking limit in Settings.'
+            ? 'No matching transit paths were found in the bundled historic feed. '
+                  'Try nearby places or increase the walking limit in Settings.'
             : 'Choose a starting point and destination to compare nearby transit options.',
         style: const TextStyle(color: Color(0xFF77747A), height: 1.4),
       ),
@@ -312,19 +333,22 @@ class RouteCardList extends StatelessWidget {
     if (state.routes.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 24),
-        child: Text('No sample routes are available for this pair of places.'),
+        child: Text('No matching transit routes were found in the GTFS feed.'),
       );
     }
     final distanceKm = state.selectedRoute.distanceMeters / 1000;
-    const rankings = ['Optimal', 'Fastest', 'Cheapest'];
+    final routeCount = state.routes.length;
+    final routeCountLabel =
+        '$routeCount ${routeCount == 1 ? 'route' : 'routes'}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Semantics(
           liveRegion: true,
-          label: '3 routes, ${distanceKm.toStringAsFixed(1)} kilometres',
+          label:
+              '$routeCountLabel, ${distanceKm.toStringAsFixed(1)} kilometres',
           child: Text(
-            '3 routes · ${distanceKm.toStringAsFixed(1)} km',
+            '$routeCountLabel · ${distanceKm.toStringAsFixed(1)} km',
             style: const TextStyle(
               color: Color(0xFF35252A),
               fontSize: 17,
@@ -338,7 +362,8 @@ class RouteCardList extends StatelessWidget {
           segments: const [
             ButtonSegment(value: 'Regular', label: Text('Regular')),
             ButtonSegment(value: 'Student', label: Text('Student')),
-            ButtonSegment(value: 'PWD / Senior', label: Text('PWD/Senior')),
+            ButtonSegment(value: 'Senior', label: Text('Senior')),
+            ButtonSegment(value: 'PWD', label: Text('PWD')),
           ],
           selected: {state.passengerType},
           onSelectionChanged: (selection) {
@@ -350,22 +375,19 @@ class RouteCardList extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        for (final ranking in rankings)
-          for (final route in state.routes.where(
-            (option) => option.tags.contains(ranking),
-          ))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _RouteOptionCard(
-                state: state,
-                route: route,
-                ranking: ranking,
-              ),
+        for (final route in state.routes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _RouteOptionCard(
+              state: state,
+              route: route,
+              ranking: _primaryRanking(route.tags),
             ),
+          ),
         const Padding(
           padding: EdgeInsets.only(top: 2, bottom: 8),
           child: Text(
-            'Sample data: times and fares are estimates.',
+            _gtfsDisclaimer,
             style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
           ),
         ),
@@ -373,6 +395,9 @@ class RouteCardList extends StatelessWidget {
     );
   }
 }
+
+String _primaryRanking(Set<String> rankings) =>
+    const ['Optimal', 'Fastest', 'Cheapest'].firstWhere(rankings.contains);
 
 class _RouteModeBar extends StatelessWidget {
   const _RouteModeBar({required this.route});
@@ -482,24 +507,18 @@ class RouteDetailView extends StatelessWidget {
         : route.tags.contains('Fastest')
         ? 'Fastest'
         : 'Cheapest';
-    final regularFare =
-        (route.farePerPassengerType['Regular'] ?? route.totalFare).round();
-    final discountedFare =
-        (route.farePerPassengerType['Student'] ??
-                state.fareFor(regularFare.toDouble()))
-            .round();
-    final selectedFareLines = state.passengerType == 'Regular'
-        ? [
-            'Regular fare: ₱$regularFare',
-            'Student / PWD / Senior: ₱$discountedFare (20% off)',
-          ]
-        : [
-            'Student / PWD / Senior: ₱$discountedFare (20% off)',
-            'Regular fare: ₱$regularFare',
-          ];
+    final selectedFare = route.fareForPassenger(state.passengerType);
+    final regularFare = route.fareForPassenger('Regular');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: Text(
+            _gtfsDisclaimer,
+            style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
+          ),
+        ),
         TextButton.icon(
           onPressed: state.showRouteList,
           icon: const Icon(Icons.arrow_back),
@@ -530,29 +549,55 @@ class RouteDetailView extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
+                    'Leave ${route.departureTimeLabel} · '
                     '${route.totalMinutes} min · '
                     'Arrive ${route.arrivalTimeLabel}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    route.headwayEstimateAvailable
+                        ? 'Includes about ${route.waitingMinutes} min estimated headway wait'
+                        : 'Headway wait unavailable in feed; not included',
+                    style: const TextStyle(
+                      color: Color(0xFF5C4C46),
+                      fontSize: 12,
+                    ),
+                  ),
+                  if (route.transfers > 0)
+                    const Text(
+                      'Transfer time is not included in the estimate',
+                      style: TextStyle(
+                        color: Color(0xFF5C4C46),
+                        fontSize: 12,
+                      ),
+                    ),
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
                   const SizedBox(height: 8),
-                  for (final fareLine in selectedFareLines)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 2),
-                      child: Text(
-                        fareLine,
-                        style: const TextStyle(
-                          color: Color(0xFF5C4C46),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                  Text(
+                    '${state.passengerType} fare: ${_formatFare(selectedFare)}',
+                    style: const TextStyle(
+                      color: Color(0xFF5C4C46),
+                      fontWeight: FontWeight.w700,
                     ),
+                  ),
+                  Text(
+                    'Regular fare: ${_formatFare(regularFare)}',
+                    style: const TextStyle(
+                      color: Color(0xFF5C4C46),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        Text('Fare comparison', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 6),
+        FareComparison(state: state),
         const SizedBox(height: 12),
         Text('Trip timeline', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 6),
@@ -576,18 +621,23 @@ class _RouteOptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = state.selectedRoute.id == route.id;
-    final fare = _passengerFare(state, route).round();
-    final accessibleRanking = switch (ranking) {
-      'Optimal' => 'Optimal, recommended route',
-      'Fastest' => 'Fastest route',
-      _ => 'Cheapest route',
-    };
+    final fare = _passengerFare(state, route);
+    final fareLabel = _formatFare(fare);
+    final accessibleRankings = [
+      for (final badge in const ['Optimal', 'Fastest', 'Cheapest'])
+        if (route.tags.contains(badge))
+          switch (badge) {
+            'Optimal' => 'Optimal, recommended route',
+            'Fastest' => 'Fastest route',
+            _ => 'Cheapest route',
+          },
+    ].join(', ');
     return Semantics(
       selected: selected,
       button: true,
       label:
-          '$accessibleRanking. ${selected ? 'Selected. ' : ''}'
-          '${route.totalMinutes} minutes, fare $fare pesos, '
+          '$accessibleRankings. ${selected ? 'Selected. ' : ''}'
+          '${route.totalMinutes} minutes, fare $fareLabel, '
           'arrive ${route.arrivalTimeLabel}, '
           '${route.transfers} transfers.',
       child: InkWell(
@@ -609,10 +659,24 @@ class _RouteOptionCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  _RouteStrategyBadge(ranking),
-                  const Spacer(),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        for (final badge in const [
+                          'Optimal',
+                          'Fastest',
+                          'Cheapest',
+                        ])
+                          if (route.tags.contains(badge))
+                            _RouteStrategyBadge(badge),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Text(
-                    '₱$fare',
+                    fareLabel,
                     style: const TextStyle(
                       color: Color(0xFF35252A),
                       fontSize: 18,
@@ -647,7 +711,10 @@ class _RouteOptionCard extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  Text('Arrive ${route.arrivalTimeLabel}'),
+                  Text(
+                    'Leave ${route.departureTimeLabel} · '
+                    'Arrive ${route.arrivalTimeLabel}',
+                  ),
                   Text(
                     '${route.transfers} '
                     '${route.transfers == 1 ? 'transfer' : 'transfers'}',
@@ -686,15 +753,19 @@ class _RouteOptionCard extends StatelessWidget {
       orElse: () => route,
     );
     final timeDifference = optimal.totalMinutes - route.totalMinutes;
-    final fareDifference =
-        _passengerFare(state, route) - _passengerFare(state, optimal);
+    final routeFare = _passengerFare(state, route);
+    final optimalFare = _passengerFare(state, optimal);
+    if (routeFare == null || optimalFare == null) {
+      return 'Fare unavailable for selected passenger type';
+    }
+    final fareDifference = routeFare - optimalFare;
     final timeLabel = timeDifference == 0
         ? 'same time'
         : '${timeDifference.abs()} min '
               '${timeDifference > 0 ? 'faster' : 'slower'}';
     final fareLabel = fareDifference.abs() < 0.5
         ? 'same fare'
-        : '₱${fareDifference.abs().round()} '
+        : '₱${fareDifference.abs().toStringAsFixed(2)} '
               '${fareDifference > 0 ? 'more' : 'less'}';
     return '$timeLabel · $fareLabel vs Optimal';
   }
@@ -727,12 +798,12 @@ class FareComparison extends StatelessWidget {
 
   final QuickRouteState state;
 
-  static const _passengers = ['Regular', 'Student', 'PWD / Senior'];
+  static const _passengers = ['Regular', 'Student', 'Senior', 'PWD'];
 
   @override
   Widget build(BuildContext context) {
-    final regular = state.selectedRoute.totalFare;
-    final discount = _wholeFare(regular - state.fareFor(regular));
+    final route = state.selectedRoute;
+    final regular = route.fareForPassenger('Regular');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -743,8 +814,12 @@ class FareComparison extends StatelessWidget {
             for (final passenger in _passengers)
               _FareCategoryCard(
                 passenger: passenger,
-                fare: passenger == 'Regular' ? regular : state.fareFor(regular),
-                savings: passenger == 'Regular' ? 0 : discount,
+                fare: route.fareForPassenger(passenger),
+                savings: passenger == 'Regular' || regular == null
+                    ? 0
+                    : route.fareForPassenger(passenger) == null
+                    ? null
+                    : regular - route.fareForPassenger(passenger)!,
                 selected: state.passengerType == passenger,
                 onTap: () => state.setPassengerType(passenger),
               ),
@@ -756,7 +831,7 @@ class FareComparison extends StatelessWidget {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 8),
-        for (final leg in state.selectedRoute.legs)
+        for (final leg in route.legs)
           Card(
             margin: const EdgeInsets.only(bottom: 8),
             child: Padding(
@@ -774,7 +849,9 @@ class FareComparison extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          leg.transportMode,
+                          leg.routeName == leg.direction
+                              ? leg.transportMode
+                              : '${leg.transportMode} · ${leg.routeName}',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                         Text(
@@ -784,13 +861,34 @@ class FareComparison extends StatelessWidget {
                             fontSize: 13,
                           ),
                         ),
+                        if (leg.fareQuote case final quote?) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            '${quote.source}'
+                            '${quote.effectiveDate == null ? '' : ' · Effective ${quote.effectiveDate}'}',
+                            style: const TextStyle(
+                              color: Color(0xFF5C4C46),
+                              fontSize: 11,
+                            ),
+                          ),
+                          if (quote.note case final note?)
+                            Text(
+                              note,
+                              style: const TextStyle(
+                                color: Color(0xFF77747A),
+                                fontSize: 11,
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),
                   Text(
-                    leg.fare == 0
+                    leg.transportMode == 'Walk'
                         ? 'Free'
-                        : '₱${_wholeFare(state.fareFor(leg.fare))}',
+                        : _formatFare(
+                            leg.fareForPassenger(state.passengerType),
+                          ),
                     style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                 ],
@@ -812,61 +910,68 @@ class _FareCategoryCard extends StatelessWidget {
   });
 
   final String passenger;
-  final double fare;
-  final double savings;
+  final double? fare;
+  final double? savings;
   final bool selected;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 152,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? const Color(0xFF7A1226) : const Color(0xFFDDCBB7),
+  Widget build(BuildContext context) {
+    final savings = this.savings;
+    return SizedBox(
+      width: 152,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected
+                  ? const Color(0xFF7A1226)
+                  : const Color(0xFFDDCBB7),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                passenger,
+                style: const TextStyle(
+                  color: Color(0xFF35252A),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _formatFare(fare),
+                style: const TextStyle(
+                  color: Color(0xFF35252A),
+                  fontSize: 17,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              Text(
+                savings == null
+                    ? 'Discount unavailable'
+                    : savings == 0
+                    ? 'Standard fare'
+                    : 'Mode-specific · Save ₱${savings.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  color: Color(0xFF887775),
+                  fontSize: 12,
+                  height: 1.3,
+                ),
+              ),
+            ],
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              passenger,
-              style: const TextStyle(
-                color: Color(0xFF35252A),
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '₱${_wholeFare(fare)}',
-              style: const TextStyle(
-                color: Color(0xFF35252A),
-                fontSize: 17,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            Text(
-              savings == 0
-                  ? 'Standard fare'
-                  : '20% off · Save ₱${_wholeFare(savings)}',
-              style: const TextStyle(
-                color: Color(0xFF887775),
-                fontSize: 12,
-                height: 1.3,
-              ),
-            ),
-          ],
-        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class ModeList extends StatelessWidget {
@@ -878,8 +983,8 @@ class ModeList extends StatelessWidget {
   Widget build(BuildContext context) {
     const modes = [
       (name: 'LRT-1', icon: Icons.train),
+      (name: 'LRT-2', icon: Icons.train),
       (name: 'Jeepney', icon: Icons.directions_bus),
-      (name: 'E-jeep', icon: Icons.electric_rickshaw),
       (name: 'City bus (PUB)', icon: Icons.directions_bus_filled),
     ];
     final selectedModes = state.selectedRoute.legs
@@ -899,9 +1004,15 @@ class ModeList extends StatelessWidget {
     Set<String> selectedModes,
   ) {
     final route = _routeUsingMode(state, mode.name);
-    final passengerFare = route?.legs
+    final modeLegs = route?.legs
         .where((leg) => leg.transportMode == mode.name)
-        .fold<double>(0, (sum, leg) => sum + state.fareFor(leg.fare));
+        .toList();
+    final fares = modeLegs
+        ?.map((leg) => leg.fareForPassenger(state.passengerType))
+        .toList();
+    final passengerFare = fares == null || fares.any((fare) => fare == null)
+        ? null
+        : fares.fold<double>(0, (sum, fare) => sum + fare!);
     return _ModeCard(
       name: mode.name,
       icon: mode.icon,
@@ -948,19 +1059,19 @@ class _ModeCard extends StatelessWidget {
         ),
         subtitle: Text(
           route == null
-              ? 'Not available for this mock trip'
+              ? 'No matching GTFS route'
               : '${route!.estimatedMinutes} min · '
                     '${_modeSegmentSummary(selectedLegs!)}',
           style: const TextStyle(fontSize: 13, color: Color(0xFF887775)),
         ),
-        trailing: route == null
+        trailing: route == null || passengerFare == null
             ? const Text('Unavailable')
             : Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    '₱${_wholeFare(passengerFare!)}',
+                    _formatFare(passengerFare),
                     style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                   Text(
@@ -997,7 +1108,11 @@ class StepList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var index = 0; index < segments.length; index++)
+        for (var index = 0; index < segments.length; index++) ...[
+          if (index > 0 &&
+              segments[index - 1].transportMode != 'Walk' &&
+              segments[index].transportMode != 'Walk')
+            _TransferTimelineRow(stopName: segments[index - 1].endName),
           _TimelineSegmentRow(
             state: state,
             placeLabel: index == 0
@@ -1012,12 +1127,44 @@ class StepList extends StatelessWidget {
             selected: state.selectedLegIndex == index,
             onTap: () => state.selectLeg(index),
           ),
+        ],
         _TimelineDestination(
           placeName: route.destinationPlace?.name ?? segments.last.endName,
         ),
       ],
     );
   }
+}
+
+class _TransferTimelineRow extends StatelessWidget {
+  const _TransferTimelineRow({required this.stopName});
+
+  final String stopName;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 40, bottom: 8),
+    child: Row(
+      children: [
+        const Icon(
+          Icons.swap_horiz,
+          size: 16,
+          color: Color(0xFF701C2B),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            'Transfer at $stopName · time not included',
+            style: const TextStyle(
+              color: Color(0xFF5C4C46),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _TimelineSegmentRow extends StatelessWidget {
@@ -1050,7 +1197,7 @@ class _TimelineSegmentRow extends StatelessWidget {
     final stopCount = segment.stopCount;
     final stopLabel = stopCount == 1 ? 'stop' : 'stops';
     return 'Ride $stopCount $stopLabel · ${segment.durationMinutes} min · '
-        '₱${state.fareFor(segment.fare).round()}';
+        '${_formatFare(segment.fareForPassenger(state.passengerType))}';
   }
 
   String get _line3 => _isWalking ? '' : 'Get off at ${segment.endName}';
@@ -1305,7 +1452,6 @@ class _TransportIcon extends StatelessWidget {
 IconData _transportIcon(String mode) => switch (mode) {
   'Walk' => Icons.directions_walk,
   'Jeepney' || 'Traditional jeepney' => Icons.directions_bus,
-  'E-jeep' => Icons.electric_rickshaw,
   'City bus (PUB)' => Icons.directions_bus_filled,
   _ => Icons.train,
 };
@@ -1328,9 +1474,8 @@ Color _modeBarColor(String mode) => switch (mode) {
   _ => const Color(0xFF963F4C),
 };
 
-double _passengerFare(QuickRouteState state, DemoRoute route) {
-  return route.farePerPassengerType[state.passengerType] ??
-      state.fareFor(route.totalFare);
-}
+double? _passengerFare(QuickRouteState state, DemoRoute route) =>
+    route.fareForPassenger(state.passengerType);
 
-double _wholeFare(double value) => value.roundToDouble();
+String _formatFare(double? value) =>
+    value == null ? 'Fare unavailable' : '₱${value.toStringAsFixed(2)}';

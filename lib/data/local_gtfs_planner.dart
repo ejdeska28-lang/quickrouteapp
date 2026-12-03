@@ -1,0 +1,803 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
+
+import 'mock_routes.dart';
+import 'place_repository.dart';
+import 'transit_fare_rules.dart';
+
+class TransitDataException implements Exception {
+  const TransitDataException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class LocalGtfsPlanner {
+  LocalGtfsPlanner._(this._stops, List<_RoutePattern> patterns, this._fareRules)
+    : _patternsByStop = _indexPatterns(patterns);
+
+  static const dataSource = 'Sakay.ph / DOTC GTFS (2013–2015)';
+  static const _assetPaths = {
+    'stops': 'docs/data/gtfs/stops.txt',
+    'routes': 'docs/data/gtfs/routes.txt',
+    'trips': 'docs/data/gtfs/trips.txt',
+    'stopTimes': 'docs/data/gtfs/stop_times.txt',
+    'frequencies': 'docs/data/gtfs/frequencies.txt',
+    'routeModes': 'docs/data/reference/route_modes.csv',
+    'fares': 'docs/data/reference/fare_config.json',
+  };
+
+  final Map<String, _GtfsStop> _stops;
+  final TransitFareRules _fareRules;
+  final Map<String, List<_RoutePattern>> _patternsByStop;
+
+  static Future<LocalGtfsPlanner> loadFromAssets({AssetBundle? bundle}) async {
+    try {
+      final values = <String, String>{};
+      for (final entry in _assetPaths.entries) {
+        values[entry.key] = await (bundle ?? rootBundle).loadString(
+          entry.value,
+        );
+      }
+      return LocalGtfsPlanner.fromCsvTexts(
+        stops: values['stops']!,
+        routes: values['routes']!,
+        trips: values['trips']!,
+        stopTimes: values['stopTimes']!,
+        frequencies: values['frequencies']!,
+        routeModes: values['routeModes']!,
+        fareConfig: values['fares']!,
+      );
+    } on FlutterError catch (error) {
+      throw TransitDataException(
+        'Local transit data could not be loaded: ${error.message}',
+      );
+    } on FormatException catch (error) {
+      throw TransitDataException('Local transit data is invalid: $error');
+    }
+  }
+
+  factory LocalGtfsPlanner.fromCsvTexts({
+    required String stops,
+    required String routes,
+    required String trips,
+    required String stopTimes,
+    required String frequencies,
+    required String routeModes,
+    required String fareConfig,
+  }) {
+    final stopsById = <String, _GtfsStop>{};
+    for (final row in _csvRecords(stops, 'stops.txt')) {
+      final id = _required(row, 'stop_id', 'stops.txt');
+      final name = _required(row, 'stop_name', 'stops.txt');
+      final latitude = _decimal(row, 'stop_lat', 'stops.txt');
+      final longitude = _decimal(row, 'stop_lon', 'stops.txt');
+      if (latitude < -90 ||
+          latitude > 90 ||
+          longitude < -180 ||
+          longitude > 180) {
+        throw const FormatException('GTFS stop coordinates are out of range.');
+      }
+      if (stopsById.containsKey(id)) {
+        throw FormatException('GTFS has duplicate stop_id "$id".');
+      }
+      stopsById[id] = _GtfsStop(
+        id: id,
+        name: name,
+        location: LatLng(latitude, longitude),
+      );
+    }
+
+    final modeByRoute = {
+      for (final row in _csvRecords(routeModes, 'route_modes.csv'))
+        _required(row, 'route_id', 'route_modes.csv'): _displayMode(
+          _required(row, 'mode', 'route_modes.csv'),
+        ),
+    };
+    final routesById = <String, _GtfsRoute>{};
+    for (final row in _csvRecords(routes, 'routes.txt')) {
+      final id = _required(row, 'route_id', 'routes.txt');
+      final mode = modeByRoute[id];
+      if (mode == null) {
+        throw FormatException('GTFS route "$id" has no route-mode mapping.');
+      }
+      routesById[id] = _GtfsRoute(
+        id: id,
+        shortName: _required(row, 'route_short_name', 'routes.txt'),
+        longName: _required(row, 'route_long_name', 'routes.txt'),
+        mode: mode,
+      );
+    }
+
+    final routeByTrip = <String, _GtfsRoute>{};
+    for (final row in _csvRecords(trips, 'trips.txt')) {
+      final tripId = _required(row, 'trip_id', 'trips.txt');
+      final routeId = _required(row, 'route_id', 'trips.txt');
+      final route = routesById[routeId];
+      if (route == null || routeByTrip.containsKey(tripId)) {
+        throw FormatException('GTFS trip "$tripId" has an invalid route.');
+      }
+      routeByTrip[tripId] = route;
+    }
+
+    final stopTimesByTrip = <String, List<_GtfsStopTime>>{};
+    for (final row in _csvRecords(stopTimes, 'stop_times.txt')) {
+      final tripId = _required(row, 'trip_id', 'stop_times.txt');
+      final stopId = _required(row, 'stop_id', 'stop_times.txt');
+      if (!routeByTrip.containsKey(tripId) || !stopsById.containsKey(stopId)) {
+        throw FormatException(
+          'GTFS stop time references an unknown trip or stop: "$tripId".',
+        );
+      }
+      stopTimesByTrip
+          .putIfAbsent(tripId, () => [])
+          .add(
+            _GtfsStopTime(
+              sequence: _integer(row, 'stop_sequence', 'stop_times.txt'),
+              stopId: stopId,
+              arrivalSeconds: _serviceSeconds(
+                _required(row, 'arrival_time', 'stop_times.txt'),
+              ),
+              departureSeconds: _serviceSeconds(
+                _required(row, 'departure_time', 'stop_times.txt'),
+              ),
+            ),
+          );
+    }
+
+    final headwaysByTrip = <String, List<int>>{};
+    for (final row in _csvRecords(frequencies, 'frequencies.txt')) {
+      final tripId = _required(row, 'trip_id', 'frequencies.txt');
+      final headway = _integer(row, 'headway_secs', 'frequencies.txt');
+      if (!routeByTrip.containsKey(tripId) || headway <= 0) {
+        throw FormatException('GTFS has an invalid frequency for "$tripId".');
+      }
+      headwaysByTrip.putIfAbsent(tripId, () => []).add(headway);
+    }
+
+    final patternsByKey = <String, _RoutePattern>{};
+    for (final entry in stopTimesByTrip.entries) {
+      final tripTimes = entry.value
+        ..sort((a, b) => a.sequence.compareTo(b.sequence));
+      if (tripTimes.length < 2) continue;
+      final stopIds = tripTimes.map((value) => value.stopId).toList();
+      final route = routeByTrip[entry.key]!;
+      final key = '${route.id}|${stopIds.join('|')}';
+      final pattern = patternsByKey.putIfAbsent(
+        key,
+        () => _RoutePattern(route: route, stopIds: List.unmodifiable(stopIds)),
+      );
+      pattern.trips.add(
+        _GtfsTripPattern(
+          tripId: entry.key,
+          times: List.unmodifiable(tripTimes),
+          headways: List.unmodifiable(headwaysByTrip[entry.key] ?? const []),
+        ),
+      );
+    }
+    if (patternsByKey.isEmpty) {
+      throw const FormatException('GTFS has no usable stop-time patterns.');
+    }
+    return LocalGtfsPlanner._(
+      Map.unmodifiable(stopsById),
+      List.unmodifiable(patternsByKey.values),
+      TransitFareRules.fromJson(fareConfig),
+    );
+  }
+
+  List<RouteOption> plan({
+    required Place origin,
+    required Place destination,
+    required double maximumWalkingDistance,
+    required DateTime departureTime,
+    required Set<String> allowedModes,
+    int maximumRoutes = 10,
+  }) {
+    if (!maximumWalkingDistance.isFinite ||
+        maximumWalkingDistance < 0 ||
+        maximumRoutes <= 0) {
+      return const [];
+    }
+    final starts = _nearbyStops(origin.location, maximumWalkingDistance);
+    final ends = _nearbyStops(destination.location, maximumWalkingDistance);
+    if (starts.isEmpty || ends.isEmpty) return const [];
+
+    final candidates = <_Itinerary>[];
+    final seen = <String>{};
+    final maximumDirectCandidates = maximumRoutes * 5;
+    final maximumCandidates = maximumRoutes * 15;
+    final maximumTransferSearchChecks = maximumCandidates * 20;
+
+    void addCandidate(
+      _GtfsStop start,
+      _GtfsStop end,
+      int accessWalk,
+      int egressWalk,
+      List<_RideSlice> rides,
+    ) {
+      if (rides.isEmpty || accessWalk + egressWalk > maximumWalkingDistance) {
+        return;
+      }
+      final key = [
+        start.id,
+        for (final ride in rides)
+          '${ride.pattern.route.id}:${ride.boardingIndex}-${ride.alightingIndex}',
+        end.id,
+      ].join('|');
+      if (seen.add(key)) {
+        candidates.add(
+          _Itinerary(
+            originStop: start,
+            destinationStop: end,
+            accessWalkMeters: accessWalk,
+            egressWalkMeters: egressWalk,
+            rides: List.unmodifiable(rides),
+          ),
+        );
+      }
+    }
+
+    directSearch:
+    for (final startEntry in starts) {
+      for (final endEntry in ends) {
+        if (startEntry.stop.id == endEntry.stop.id) continue;
+        for (final pattern
+            in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
+          if (!allowedModes.contains(pattern.route.mode)) continue;
+          for (final startIndex in pattern.indicesOf(startEntry.stop.id)) {
+            for (final endIndex in pattern.indicesOf(endEntry.stop.id)) {
+              if (endIndex <= startIndex) continue;
+              addCandidate(
+                startEntry.stop,
+                endEntry.stop,
+                startEntry.distanceMeters,
+                endEntry.distanceMeters,
+                [_RideSlice(pattern, startIndex, endIndex)],
+              );
+              if (candidates.length >= maximumDirectCandidates) {
+                break directSearch;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (candidates.length < maximumCandidates) {
+      var transferSearchChecks = 0;
+      transferSearch:
+      for (final startEntry in starts) {
+        for (final firstPattern
+            in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
+          if (!allowedModes.contains(firstPattern.route.mode)) continue;
+          for (final startIndex in firstPattern.indicesOf(startEntry.stop.id)) {
+            for (
+              var transferIndex = startIndex + 1;
+              transferIndex < firstPattern.stopIds.length;
+              transferIndex++
+            ) {
+              final transferId = firstPattern.stopIds[transferIndex];
+              for (final secondPattern
+                  in _patternsByStop[transferId] ?? const <_RoutePattern>[]) {
+                transferSearchChecks++;
+                if (transferSearchChecks > maximumTransferSearchChecks) {
+                  break transferSearch;
+                }
+                if (!allowedModes.contains(secondPattern.route.mode) ||
+                    secondPattern.route.id == firstPattern.route.id) {
+                  continue;
+                }
+                for (final endEntry in ends) {
+                  if (endEntry.stop.id == transferId) continue;
+                  for (final secondStart in secondPattern.indicesOf(
+                    transferId,
+                  )) {
+                    for (final destinationIndex in secondPattern.indicesOf(
+                      endEntry.stop.id,
+                    )) {
+                      if (destinationIndex <= secondStart) continue;
+                      addCandidate(
+                        startEntry.stop,
+                        endEntry.stop,
+                        startEntry.distanceMeters,
+                        endEntry.distanceMeters,
+                        [
+                          _RideSlice(firstPattern, startIndex, transferIndex),
+                          _RideSlice(
+                            secondPattern,
+                            secondStart,
+                            destinationIndex,
+                          ),
+                        ],
+                      );
+                      if (candidates.length >= maximumCandidates) {
+                        break transferSearch;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    final routes = <RouteOption>[];
+    for (final itinerary in candidates) {
+      final route = _buildRoute(
+        itinerary,
+        origin: origin,
+        destination: destination,
+        departureTime: departureTime,
+      );
+      if (route != null) routes.add(route);
+    }
+    routes.sort((a, b) {
+      final transferOrder = a.transfers.compareTo(b.transfers);
+      if (transferOrder != 0) return transferOrder;
+      final timeOrder = a.totalMinutes.compareTo(b.totalMinutes);
+      if (timeOrder != 0) return timeOrder;
+      final fareOrder = a.totalFare.compareTo(b.totalFare);
+      return fareOrder != 0 ? fareOrder : a.id.compareTo(b.id);
+    });
+    return List.unmodifiable(routes.take(maximumRoutes));
+  }
+
+  RouteOption? _buildRoute(
+    _Itinerary itinerary, {
+    required Place origin,
+    required Place destination,
+    required DateTime departureTime,
+  }) {
+    final segments = <Segment>[];
+    final walkingMeters =
+        itinerary.accessWalkMeters + itinerary.egressWalkMeters;
+    var waitingMinutes = 0;
+    var headwayAvailable = true;
+    final routeFares = <String, double>{
+      for (final passenger in _passengerTypes) passenger: 0,
+    };
+
+    if (itinerary.accessWalkMeters > 0) {
+      segments.add(
+        _walkingSegment(
+          origin,
+          _place(
+            itinerary.originStop,
+            itinerary.rides.first.pattern.route.mode,
+          ),
+          itinerary.accessWalkMeters,
+        ),
+      );
+    }
+    for (final ride in itinerary.rides) {
+      final pattern = ride.pattern;
+      final stopIds = pattern.stopIds.sublist(
+        ride.boardingIndex,
+        ride.alightingIndex + 1,
+      );
+      final stops = [for (final id in stopIds) _stops[id]!];
+      final distanceKm = pattern.distanceKm(
+        ride.boardingIndex,
+        ride.alightingIndex,
+        _stops,
+      );
+      final rideMinutes = pattern.durationMinutes(
+        ride.boardingIndex,
+        ride.alightingIndex,
+      );
+      if (rideMinutes == null) return null;
+      final headway = pattern.averageHeadwaySeconds;
+      if (headway == null) {
+        headwayAvailable = false;
+      } else {
+        waitingMinutes += (headway / 120).ceil();
+      }
+      final quote = _fareRules.quote(
+        mode: pattern.route.mode,
+        distanceKm: distanceKm,
+        boardingStop: stops.first.name,
+        alightingStop: stops.last.name,
+      );
+      if (quote == null) return null;
+      for (final passenger in _passengerTypes) {
+        final fare = quote.forPassenger(passenger);
+        if (fare == null) return null;
+        routeFares[passenger] = routeFares[passenger]! + fare;
+      }
+      final mode = pattern.route.mode;
+      final shortName = pattern.route.shortName;
+      final routeDescription = shortName.isEmpty
+          ? pattern.route.longName
+          : '$shortName · ${pattern.route.longName}';
+      segments.add(
+        Segment(
+          transportMode: mode,
+          origin: stops.first.name,
+          destination: stops.last.name,
+          direction: '$mode route $shortName',
+          estimatedMinutes: rideMinutes,
+          fare: quote.regular,
+          fareQuote: quote,
+          stops: stops.length - 1,
+          originPlace: _place(stops.first, mode),
+          destinationPlace: _place(stops.last, mode),
+          geometry: [for (final stop in stops) stop.location],
+          intermediateStops: [
+            for (final stop in stops.skip(1).take(stops.length - 2))
+              _place(stop, mode),
+          ],
+          routeName: routeDescription,
+          startName: stops.first.name,
+          endName: stops.last.name,
+        ),
+      );
+    }
+    if (itinerary.egressWalkMeters > 0) {
+      segments.add(
+        _walkingSegment(
+          _place(
+            itinerary.destinationStop,
+            itinerary.rides.last.pattern.route.mode,
+          ),
+          destination,
+          itinerary.egressWalkMeters,
+        ),
+      );
+    }
+    if (segments.isEmpty) return null;
+
+    final walkingMinutes = (walkingMeters / 75).ceil();
+    final ridingMinutes = itinerary.rides.fold<int>(
+      0,
+      (total, ride) =>
+          total +
+          (ride.pattern.durationMinutes(
+                ride.boardingIndex,
+                ride.alightingIndex,
+              ) ??
+              0),
+    );
+    final tripMinutes = walkingMinutes + ridingMinutes + waitingMinutes;
+    final signature = itinerary.rides
+        .map(
+          (ride) =>
+              '${ride.pattern.route.id}:${ride.pattern.stopIds[ride.boardingIndex]}'
+              '>${ride.pattern.stopIds[ride.alightingIndex]}',
+        )
+        .join('|');
+    final totalFare = routeFares['Regular']!;
+    return RouteOption(
+      id: 'gtfs-${_safeId(signature)}',
+      label: 'GTFS route',
+      title: itinerary.rides
+          .map((ride) {
+            final route = ride.pattern.route;
+            return '${route.mode} ${route.shortName}'.trim();
+          })
+          .join(' + '),
+      legs: List.unmodifiable(segments),
+      estimatedMinutes: tripMinutes,
+      totalFare: totalFare,
+      transfers: itinerary.rides.length - 1,
+      walkingDistance: walkingMeters,
+      isRecommended: false,
+      tags: const {'GTFS'},
+      originPlace: origin,
+      destinationPlace: destination,
+      geometry: _joinGeometry(segments),
+      faresByPassengerType: Map.unmodifiable(routeFares),
+      departureTime: departureTime,
+      waitingMinutes: waitingMinutes,
+      headwayEstimateAvailable: headwayAvailable,
+      dataSource: dataSource,
+    );
+  }
+
+  List<({_GtfsStop stop, int distanceMeters})> _nearbyStops(
+    LatLng point,
+    double maximumDistance,
+  ) {
+    final candidates = <({_GtfsStop stop, int distanceMeters})>[];
+    for (final stop in _stops.values) {
+      final distance = const Distance()
+          .as(LengthUnit.Meter, point, stop.location)
+          .round();
+      if (distance <= maximumDistance) {
+        candidates.add((stop: stop, distanceMeters: distance));
+      }
+    }
+    candidates.sort((a, b) => a.distanceMeters.compareTo(b.distanceMeters));
+    return candidates.take(5).toList();
+  }
+
+  Segment _walkingSegment(Place from, Place to, int distanceMeters) => Segment(
+    transportMode: 'Walk',
+    origin: from.name,
+    destination: to.name,
+    direction: 'Walk to ${to.name}',
+    estimatedMinutes: (distanceMeters / 75).ceil(),
+    fare: 0,
+    walkingDistance: distanceMeters,
+    originPlace: from,
+    destinationPlace: to,
+    geometry: [from.location, to.location],
+    distanceMeters: distanceMeters,
+  );
+
+  Place _place(_GtfsStop stop, String mode) => Place(
+    id: 'gtfs-${stop.id}',
+    name: stop.name,
+    area: 'Manila',
+    type: mode.startsWith('LRT-') ? PlaceType.station : PlaceType.stop,
+    location: stop.location,
+    transportModes: [mode],
+  );
+
+  List<LatLng> _joinGeometry(List<Segment> segments) {
+    final points = <LatLng>[];
+    for (final segment in segments) {
+      for (final point in segment.path) {
+        if (points.isEmpty || points.last != point) points.add(point);
+      }
+    }
+    return points;
+  }
+
+  static const _passengerTypes = ['Regular', 'Student', 'Senior', 'PWD'];
+
+  static Map<String, List<_RoutePattern>> _indexPatterns(
+    List<_RoutePattern> patterns,
+  ) {
+    final indexed = <String, List<_RoutePattern>>{};
+    for (final pattern in patterns) {
+      for (final stopId in pattern.stopIds.toSet()) {
+        indexed.putIfAbsent(stopId, () => []).add(pattern);
+      }
+    }
+    return {
+      for (final entry in indexed.entries)
+        entry.key: List.unmodifiable(entry.value),
+    };
+  }
+
+  static String _displayMode(String mode) => switch (mode) {
+    'lrt1' => 'LRT-1',
+    'lrt2' => 'LRT-2',
+    'bus' => 'City bus (PUB)',
+    'jeepney' => 'Jeepney',
+    _ => throw FormatException('Unsupported GTFS route mode "$mode".'),
+  };
+
+  static String _safeId(String value) =>
+      value.toLowerCase().replaceAll(RegExp('[^a-z0-9-]+'), '-');
+}
+
+class _GtfsStop {
+  const _GtfsStop({
+    required this.id,
+    required this.name,
+    required this.location,
+  });
+
+  final String id;
+  final String name;
+  final LatLng location;
+}
+
+class _GtfsRoute {
+  const _GtfsRoute({
+    required this.id,
+    required this.shortName,
+    required this.longName,
+    required this.mode,
+  });
+
+  final String id;
+  final String shortName;
+  final String longName;
+  final String mode;
+}
+
+class _GtfsStopTime {
+  const _GtfsStopTime({
+    required this.sequence,
+    required this.stopId,
+    required this.arrivalSeconds,
+    required this.departureSeconds,
+  });
+
+  final int sequence;
+  final String stopId;
+  final int arrivalSeconds;
+  final int departureSeconds;
+}
+
+class _GtfsTripPattern {
+  const _GtfsTripPattern({
+    required this.tripId,
+    required this.times,
+    required this.headways,
+  });
+
+  final String tripId;
+  final List<_GtfsStopTime> times;
+  final List<int> headways;
+}
+
+class _RoutePattern {
+  _RoutePattern({required this.route, required this.stopIds});
+
+  final _GtfsRoute route;
+  final List<String> stopIds;
+  final List<_GtfsTripPattern> trips = [];
+
+  List<int> indicesOf(String stopId) => [
+    for (var index = 0; index < stopIds.length; index++)
+      if (stopIds[index] == stopId) index,
+  ];
+
+  double? get averageHeadwaySeconds {
+    final values = [for (final trip in trips) ...trip.headways];
+    if (values.isEmpty) return null;
+    return values.reduce((total, value) => total + value) / values.length;
+  }
+
+  int? durationMinutes(int startIndex, int endIndex) {
+    final durations = <int>[];
+    for (final trip in trips) {
+      if (endIndex >= trip.times.length) continue;
+      final seconds =
+          trip.times[endIndex].arrivalSeconds -
+          trip.times[startIndex].departureSeconds;
+      if (seconds > 0) durations.add(seconds);
+    }
+    if (durations.isEmpty) return null;
+    durations.sort();
+    final median = durations[durations.length ~/ 2];
+    return math.max(1, (median / 60).round());
+  }
+
+  double distanceKm(
+    int startIndex,
+    int endIndex,
+    Map<String, _GtfsStop> stops,
+  ) {
+    var meters = 0.0;
+    for (var index = startIndex + 1; index <= endIndex; index++) {
+      meters += const Distance().as(
+        LengthUnit.Meter,
+        stops[stopIds[index - 1]]!.location,
+        stops[stopIds[index]]!.location,
+      );
+    }
+    return meters / 1000;
+  }
+}
+
+class _RideSlice {
+  const _RideSlice(this.pattern, this.boardingIndex, this.alightingIndex);
+
+  final _RoutePattern pattern;
+  final int boardingIndex;
+  final int alightingIndex;
+}
+
+class _Itinerary {
+  const _Itinerary({
+    required this.originStop,
+    required this.destinationStop,
+    required this.accessWalkMeters,
+    required this.egressWalkMeters,
+    required this.rides,
+  });
+
+  final _GtfsStop originStop;
+  final _GtfsStop destinationStop;
+  final int accessWalkMeters;
+  final int egressWalkMeters;
+  final List<_RideSlice> rides;
+}
+
+List<Map<String, String>> _csvRecords(String contents, String filename) {
+  final rows = _parseCsv(contents);
+  if (rows.isEmpty) throw FormatException('$filename is empty.');
+  final headers = rows.first;
+  if (headers.toSet().length != headers.length) {
+    throw FormatException('$filename has duplicate headers.');
+  }
+  return [
+    for (final row in rows.skip(1))
+      if (row.any((value) => value.isNotEmpty))
+        if (row.length == headers.length)
+          Map.fromIterables(headers, row)
+        else
+          throw FormatException('$filename has a row with an invalid width.'),
+  ];
+}
+
+List<List<String>> _parseCsv(String contents) {
+  final source = contents.startsWith('\uFEFF')
+      ? contents.substring(1)
+      : contents;
+  final rows = <List<String>>[];
+  var row = <String>[];
+  var field = StringBuffer();
+  var quoted = false;
+  for (var index = 0; index < source.length; index++) {
+    final character = source[index];
+    if (quoted) {
+      if (character == '"' &&
+          index + 1 < source.length &&
+          source[index + 1] == '"') {
+        field.write('"');
+        index++;
+      } else if (character == '"') {
+        quoted = false;
+      } else {
+        field.write(character);
+      }
+    } else if (character == '"' && field.isEmpty) {
+      quoted = true;
+    } else if (character == ',') {
+      row.add(field.toString());
+      field = StringBuffer();
+    } else if (character == '\n' || character == '\r') {
+      if (character == '\r' &&
+          index + 1 < source.length &&
+          source[index + 1] == '\n') {
+        index++;
+      }
+      row.add(field.toString());
+      rows.add(row);
+      row = [];
+      field = StringBuffer();
+    } else {
+      field.write(character);
+    }
+  }
+  if (quoted) throw const FormatException('CSV contains an unclosed quote.');
+  if (field.isNotEmpty || row.isNotEmpty) {
+    row.add(field.toString());
+    rows.add(row);
+  }
+  return rows;
+}
+
+String _required(Map<String, String> row, String field, String filename) {
+  final value = row[field]?.trim();
+  if (value == null || value.isEmpty) {
+    throw FormatException('$filename has a missing $field value.');
+  }
+  return value;
+}
+
+double _decimal(Map<String, String> row, String field, String filename) {
+  final value = double.tryParse(_required(row, field, filename));
+  if (value == null || !value.isFinite) {
+    throw FormatException('$filename has an invalid $field value.');
+  }
+  return value;
+}
+
+int _integer(Map<String, String> row, String field, String filename) {
+  final value = int.tryParse(_required(row, field, filename));
+  if (value == null) throw FormatException('$filename has an invalid $field.');
+  return value;
+}
+
+int _serviceSeconds(String value) {
+  final match = RegExp(r'^(\d+):([0-5]\d):([0-5]\d)$').firstMatch(value);
+  if (match == null) {
+    throw FormatException('Invalid GTFS service time "$value".');
+  }
+  return int.parse(match.group(1)!) * 3600 +
+      int.parse(match.group(2)!) * 60 +
+      int.parse(match.group(3)!);
+}

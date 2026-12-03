@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:quickroute/core/trip_state.dart';
-import 'package:quickroute/data/mock_places.dart';
+import 'package:quickroute/data/local_gtfs_planner.dart';
+import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fixture_gtfs_planner.dart';
 import 'support/fake_route_geometry_service.dart';
 
 void main() {
@@ -19,6 +22,21 @@ void main() {
 
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+    );
+    final origin = Place(
+      id: 'origin',
+      name: 'Origin',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.56, 120.98),
+    );
+    final destination = Place(
+      id: 'destination',
+      name: 'Destination',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.57, 120.98),
     );
     var showResults = false;
     await tester.pumpWidget(
@@ -32,17 +50,11 @@ void main() {
                   Wrap(
                     children: [
                       TextButton(
-                        onPressed: () => state.setOriginPlace(
-                          mockPlaces.firstWhere(
-                            (place) => place.id == 'sampaloc',
-                          ),
-                        ),
+                        onPressed: () => state.setOriginPlace(origin),
                         child: const Text('Select From'),
                       ),
                       TextButton(
-                        onPressed: () => state.setDestinationPlace(
-                          mockPlaces.firstWhere((place) => place.id == 'eac'),
-                        ),
+                        onPressed: () => state.setDestinationPlace(destination),
                         child: const Text('Select To'),
                       ),
                       TextButton(
@@ -65,20 +77,35 @@ void main() {
     await tester.tap(find.text('Select From'));
     await tester.tap(find.text('Select To'));
     await tester.tap(find.text('Find routes'));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    expect(state.routes, hasLength(3));
+    expect(state.routes, isNotEmpty);
+    expect(
+      state.routes.every(
+        (route) => route.dataSource == LocalGtfsPlanner.dataSource,
+      ),
+      isTrue,
+    );
     expect(find.text('Optimal · Recommended'), findsOneWidget);
     expect(find.text('Fastest'), findsOneWidget);
     expect(find.text('Cheapest'), findsOneWidget);
+    expect(find.textContaining('2013–2015'), findsOneWidget);
 
     await tester.tap(find.text('Optimal · Recommended'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('All routes'), findsOneWidget);
-    expect(find.text('Time by transport'), findsOneWidget);
+    expect(find.text('Trip timeline'), findsOneWidget);
     expect(find.text('Fare comparison'), findsOneWidget);
-    expect(find.text('Step-by-step'), findsOneWidget);
-    expect(find.text(state.selectedRoute.steps.first.title), findsOneWidget);
+    expect(
+      find.textContaining('fixture · Effective 2026-09-28'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('No live traffic'), findsOneWidget);
+    expect(
+      find.text('Start · ${state.selectedRoute.originPlace!.name}'),
+      findsOneWidget,
+    );
   });
 }
