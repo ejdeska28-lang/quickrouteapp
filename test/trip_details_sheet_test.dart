@@ -10,7 +10,10 @@ import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
 import 'package:quickroute/screens/map_screen.dart';
 import 'package:quickroute/screens/transit_planner_screen.dart';
+import 'package:quickroute/services/osrm_routing_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fake_route_geometry_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -33,7 +36,9 @@ void main() {
 
   test('planner starts empty until both places are chosen', () async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await Future<void>.delayed(Duration.zero);
     expect(state.hasActiveTrip, isFalse);
     expect(state.routes, isEmpty);
@@ -42,7 +47,9 @@ void main() {
 
   test('Sampaloc to EAC respects the walking limit', () async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await Future<void>.delayed(Duration.zero);
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
     final destination = mockPlaces.firstWhere((place) => place.id == 'eac');
@@ -55,13 +62,78 @@ void main() {
     expect(state.hasActiveTrip, isFalse);
   });
 
+  test(
+    'selected route replaces approximate lines with OSRM geometry',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final geometryService = FakeRouteGeometryService();
+      final state = QuickRouteState(routeGeometryService: geometryService);
+      await Future<void>.delayed(Duration.zero);
+      state
+        ..setOriginPlace(
+          mockPlaces.firstWhere((place) => place.id == 'sampaloc'),
+        )
+        ..setDestinationPlace(
+          mockPlaces.firstWhere((place) => place.id == 'eac'),
+        );
+      final roadRoute = state.routes.firstWhere(
+        (route) => route.legs.any((leg) => leg.transportMode == 'Jeepney'),
+      );
+
+      state.selectRoute(roadRoute);
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+
+      expect(geometryService.profiles, contains(OsrmProfile.walking));
+      expect(geometryService.profiles, contains(OsrmProfile.driving));
+      expect(state.isRouteGeometryLoading, isFalse);
+      expect(state.routeGeometryNotice, isNull);
+      expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
+      expect(
+        state.selectedRoute.geometry?.last,
+        state.destinationPlace?.location,
+      );
+    },
+  );
+
+  test('OSRM failures keep the preview route and show a notice', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(
+        failureMessage: 'Service unavailable',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    state
+      ..setOriginPlace(mockPlaces.firstWhere((place) => place.id == 'sampaloc'))
+      ..setDestinationPlace(mockPlaces.firstWhere((place) => place.id == 'eac'));
+    final route = state.routes.firstWhere(
+      (candidate) => candidate.legs.any(
+        (leg) => leg.transportMode == 'Jeepney',
+      ),
+    );
+    final approximateGeometry = route.geometry;
+
+    state.selectRoute(route);
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+
+    expect(state.selectedRoute.geometry, approximateGeometry);
+    expect(state.routeGeometryNotice, contains('Service unavailable'));
+    expect(state.isRouteGeometryLoading, isFalse);
+  });
+
   testWidgets('selecting From and To enables Find routes', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await tester.pumpWidget(
       QuickRouteScope(
         notifier: state,
-        child: const MaterialApp(home: TransitPlannerScreen()),
+        child: MaterialApp(
+          home: TransitPlannerScreen(
+            repository: MockPlaceRepository(places: mockPlaces),
+          ),
+        ),
       ),
     );
 
@@ -104,7 +176,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     var mapPointerEvents = 0;
 
     await tester.pumpWidget(
@@ -120,7 +194,10 @@ void main() {
                   child: const ColoredBox(color: Colors.white),
                 ),
               ),
-              const TransitPlannerScreen(showNavigationChrome: false),
+              TransitPlannerScreen(
+                showNavigationChrome: false,
+                repository: MockPlaceRepository(places: mockPlaces),
+              ),
             ],
           ),
         ),
@@ -158,7 +235,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final semantics = tester.ensureSemantics();
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     final controller = MapController();
     final mapReady = ValueNotifier(false);
     final mapCenter = ValueNotifier(const LatLng(14.5995, 120.9842));
@@ -230,7 +309,9 @@ void main() {
 
   test('routes use distinct nearby stops and only available modes', () async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await Future<void>.delayed(Duration.zero);
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
     final destination = mockPlaces.firstWhere(
@@ -302,7 +383,9 @@ void main() {
 
   test('a lone valid LRT route is clearly identified', () async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await Future<void>.delayed(Duration.zero);
     final origin = Place(
       id: 'near-bambang',
@@ -348,7 +431,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     final origin = Place(
       id: 'near-bambang',
       name: 'North of Bambang',
@@ -393,7 +478,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     Place? selected;
     await tester.pumpWidget(
       QuickRouteScope(
@@ -405,6 +492,7 @@ void main() {
               currentPlace: null,
               otherPlace: null,
               onSelected: (place) => selected = place,
+              repository: MockPlaceRepository(places: mockPlaces),
             ),
           ),
         ),
@@ -432,7 +520,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await tester.pumpWidget(
       QuickRouteScope(
         notifier: state,
@@ -443,6 +533,7 @@ void main() {
               currentPlace: null,
               otherPlace: null,
               onSelected: state.setOriginPlace,
+              repository: MockPlaceRepository(places: mockPlaces),
             ),
           ),
         ),
@@ -466,7 +557,9 @@ void main() {
 
   test('accessibility preferences persist locally', () async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await state.setTextSize('130%');
     await state.setHighContrast(true);
     await state.setReduceMotion(true);
@@ -476,7 +569,9 @@ void main() {
     await state.setNavigationAlerts('Both');
     await state.setRouteListView(true);
 
-    final restored = QuickRouteState();
+    final restored = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await Future<void>.delayed(Duration.zero);
 
     expect(restored.textSize, '130%');

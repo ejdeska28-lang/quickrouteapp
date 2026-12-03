@@ -35,6 +35,7 @@ class QuickRouteMapScreen extends StatefulWidget {
     this.onCameraChanged,
     this.onChangeEndpoint,
     this.pinMode = false,
+    this.placeRepository,
   });
 
   final CurrentLocationService? locationService;
@@ -52,6 +53,7 @@ class QuickRouteMapScreen extends StatefulWidget {
   final ValueChanged<LatLng>? onCameraChanged;
   final ValueChanged<bool>? onChangeEndpoint;
   final bool pinMode;
+  final PlaceRepository? placeRepository;
 
   @override
   State<QuickRouteMapScreen> createState() => _QuickRouteMapScreenState();
@@ -1154,7 +1156,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                       widget.onPlanTrip ??
                       () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => const TransitPlannerScreen(),
+                          builder: (_) => TransitPlannerScreen(
+                            repository: widget.placeRepository,
+                          ),
                         ),
                       ),
                   icon: const Icon(Icons.alt_route),
@@ -1180,7 +1184,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (_) => const TransitPlannerScreen(),
+                        builder: (_) => TransitPlannerScreen(
+                          repository: widget.placeRepository,
+                        ),
                       ),
                     );
                   } else if (index == 2) {
@@ -1247,7 +1253,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                           widget.onPlanTrip ??
                           () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => const TransitPlannerScreen(),
+                              builder: (_) => TransitPlannerScreen(
+                                repository: widget.placeRepository,
+                              ),
                             ),
                           ),
                       child: const Padding(
@@ -1351,7 +1359,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                           widget.onPlanTrip ??
                           () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => const TransitPlannerScreen(),
+                              builder: (_) => TransitPlannerScreen(
+                                repository: widget.placeRepository,
+                              ),
                             ),
                           ),
                       onTryNearbyStops: () =>
@@ -1369,7 +1379,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                           widget.onPlanTrip ??
                           () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => const TransitPlannerScreen(),
+                              builder: (_) => TransitPlannerScreen(
+                                repository: widget.placeRepository,
+                              ),
                             ),
                           ),
                       onTryNearbyStops: () =>
@@ -1390,7 +1402,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                         widget.onPlanTrip ??
                         () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
-                            builder: (_) => const TransitPlannerScreen(),
+                            builder: (_) => TransitPlannerScreen(
+                              repository: widget.placeRepository,
+                            ),
                           ),
                         ),
                     onTryNearbyStops: () => widget.onChangeEndpoint?.call(true),
@@ -1517,7 +1531,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                   Navigator.push(
                     context,
                     MaterialPageRoute<void>(
-                      builder: (_) => const TransitPlannerScreen(),
+                      builder: (_) => TransitPlannerScreen(
+                        repository: widget.placeRepository,
+                      ),
                     ),
                   );
                 } else if (index == 2) {

@@ -85,6 +85,26 @@ class Segment {
     }
     return distance.round();
   }
+
+  Segment copyWith({List<LatLng>? geometry}) => Segment(
+    transportMode: transportMode,
+    origin: origin,
+    destination: destination,
+    direction: direction,
+    estimatedMinutes: estimatedMinutes,
+    fare: fare,
+    originPlace: originPlace,
+    destinationPlace: destinationPlace,
+    stops: stops,
+    walkingDistance: walkingDistance,
+    geometry: geometry ?? this.geometry,
+    intermediateStops: intermediateStops,
+    routeName: routeName,
+    startName: startName,
+    endName: endName,
+    distanceMeters: _distanceMeters,
+    instructions: _instructions,
+  );
 }
 
 typedef TransportLeg = Segment;
@@ -233,13 +253,15 @@ class RouteOption {
     String? id,
     String? label,
     String? title,
+    List<Segment>? legs,
+    List<LatLng>? geometry,
     bool? isRecommended,
     Set<String>? tags,
   }) => RouteOption(
     id: id ?? this.id,
     label: label ?? this.label,
     title: title ?? this.title,
-    legs: legs,
+    legs: legs ?? this.legs,
     estimatedMinutes: estimatedMinutes,
     totalFare: totalFare,
     transfers: transfers,
@@ -248,7 +270,7 @@ class RouteOption {
     tags: tags ?? this.tags,
     originPlace: originPlace,
     destinationPlace: destinationPlace,
-    geometry: geometry,
+    geometry: geometry ?? this.geometry,
     faresByPassengerType: faresByPassengerType,
     departureTime: departureTime,
   );

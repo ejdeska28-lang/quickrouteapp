@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/mock_places.dart';
 import '../data/place_repository.dart';
 import '../data/mock_routes.dart' hide DemoRoute, TransportLeg;
+import '../services/osrm_routing_service.dart';
 
 typedef DemoRoute = RouteOption;
 typedef TransportLeg = Segment;
@@ -151,10 +152,16 @@ const demoRoutes = <DemoRoute>[
 ];
 
 class QuickRouteState extends ChangeNotifier {
-  QuickRouteState() {
+  QuickRouteState({RouteGeometryService? routeGeometryService})
+    : _routeGeometryService = routeGeometryService ?? OsrmRoutingService() {
     _updateRoutes();
     _load();
   }
+
+  final RouteGeometryService _routeGeometryService;
+  int _routeGeometryRequestId = 0;
+  bool _isRouteGeometryLoading = false;
+  String? _routeGeometryNotice;
 
   static const _passengerKey = 'quickroute.passenger';
   static const _transportKey = 'quickroute.transport';
@@ -236,6 +243,8 @@ class QuickRouteState extends ChangeNotifier {
   bool get routeListView => _routeListView;
   String get departureChoice => _departureChoice;
   bool get isNavigating => _isNavigating;
+  bool get isRouteGeometryLoading => _isRouteGeometryLoading;
+  String? get routeGeometryNotice => _routeGeometryNotice;
   bool get showRouteDetails => _showRouteDetails;
   int get navigationStepIndex => _navigationStepIndex;
   List<TripHistoryItem> get tripHistory => List.unmodifiable(_tripHistory);
@@ -328,6 +337,7 @@ class QuickRouteState extends ChangeNotifier {
     _selectedLegIndex = null;
     _showRouteDetails = true;
     notifyListeners();
+    _loadSelectedRouteGeometry();
   }
 
   void showRouteList() {
@@ -497,6 +507,9 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   void _updateRoutes() {
+    _routeGeometryRequestId++;
+    _isRouteGeometryLoading = false;
+    _routeGeometryNotice = null;
     final origin = _originPlace;
     final destination = _destinationPlace;
     if (origin == null || destination == null) {
@@ -595,6 +608,7 @@ class QuickRouteState extends ChangeNotifier {
     }
     _selectedLegIndex = null;
     notifyListeners();
+    _loadSelectedRouteGeometry();
   }
 
   DemoRoute? _buildModeRoute(Place origin, Place destination, String mode) {
@@ -1253,6 +1267,68 @@ class QuickRouteState extends ChangeNotifier {
 
   int _distanceMeters(LatLng first, LatLng second) =>
       const Distance().as(LengthUnit.Meter, first, second).round();
+
+  Future<void> _loadSelectedRouteGeometry() async {
+    final requestId = ++_routeGeometryRequestId;
+    final route = _selectedRoute;
+    if (!hasActiveTrip || route.id == _emptyRoute.id) return;
+
+    _isRouteGeometryLoading = true;
+    _routeGeometryNotice = null;
+    notifyListeners();
+
+    var hasFailure = false;
+    String? failureMessage;
+    final legs = <TransportLeg>[];
+    for (final leg in route.legs) {
+      final profile = switch (leg.transportMode) {
+        'Walk' => OsrmProfile.walking,
+        'Jeepney' || 'E-jeep' || 'City bus (PUB)' => OsrmProfile.driving,
+        _ => null,
+      };
+      final path = leg.path;
+      if (profile == null || path.length < 2) {
+        legs.add(leg);
+        continue;
+      }
+      try {
+        final result = await _routeGeometryService.route(
+          origin: path.first,
+          destination: path.last,
+          profile: profile,
+        );
+        legs.add(leg.copyWith(geometry: result.geometry));
+      } on OsrmRoutingException catch (error) {
+        hasFailure = true;
+        failureMessage ??= error.message;
+        legs.add(leg);
+      }
+      if (requestId != _routeGeometryRequestId) return;
+    }
+
+    if (requestId != _routeGeometryRequestId) return;
+    final updatedRoute = route.copyWith(
+      legs: legs,
+      geometry: _joinedGeometry(legs),
+    );
+    _routes = [
+      for (final candidate in _routes)
+        if (candidate.id == route.id) updatedRoute else candidate,
+    ];
+    _selectedRoute = updatedRoute;
+    _isRouteGeometryLoading = false;
+    _routeGeometryNotice = hasFailure
+        ? 'Some lines are approximate because OSRM routing is unavailable'
+              '${failureMessage == null ? '.' : ': $failureMessage'}'
+        : null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _routeGeometryRequestId++;
+    super.dispose();
+  }
 
   DateTime _departureTimeForChoice() {
     final now = DateTime.now();

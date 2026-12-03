@@ -17,6 +17,7 @@ class TransitPlannerScreen extends StatefulWidget {
     this.mapReady,
     this.mapCenter,
     this.pinMode,
+    this.repository,
   });
 
   final bool showNavigationChrome;
@@ -24,6 +25,7 @@ class TransitPlannerScreen extends StatefulWidget {
   final ValueListenable<bool>? mapReady;
   final ValueListenable<LatLng>? mapCenter;
   final ValueNotifier<bool>? pinMode;
+  final PlaceRepository? repository;
 
   @override
   TransitPlannerScreenState createState() => TransitPlannerScreenState();
@@ -100,6 +102,7 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
         mapReady: widget.mapReady,
         mapCenter: widget.mapCenter,
         pinMode: widget.pinMode,
+        repository: widget.repository,
       );
 
   @override
@@ -295,6 +298,7 @@ class _LocationPanel extends StatelessWidget {
     required this.mapReady,
     required this.mapCenter,
     required this.pinMode,
+    required this.repository,
   });
 
   final QuickRouteState state;
@@ -307,6 +311,7 @@ class _LocationPanel extends StatelessWidget {
   final ValueListenable<bool>? mapReady;
   final ValueListenable<LatLng>? mapCenter;
   final ValueNotifier<bool>? pinMode;
+  final PlaceRepository? repository;
 
   @override
   Widget build(BuildContext context) {
@@ -325,6 +330,7 @@ class _LocationPanel extends StatelessWidget {
           mapReady: mapReady,
           mapCenter: mapCenter,
           pinMode: pinMode,
+          repository: repository,
         ),
         Center(
           child: IconButton.filledTonal(
@@ -345,6 +351,7 @@ class _LocationPanel extends StatelessWidget {
           mapReady: mapReady,
           mapCenter: mapCenter,
           pinMode: pinMode,
+          repository: repository,
         ),
         if (state.hasPlannedTrip)
           Padding(

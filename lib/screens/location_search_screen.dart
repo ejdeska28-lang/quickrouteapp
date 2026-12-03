@@ -10,6 +10,7 @@ import '../core/map_config.dart';
 import '../core/responsive_layout.dart';
 import '../core/trip_state.dart';
 import '../data/mock_places.dart';
+import '../data/nominatim_place_repository.dart';
 import '../data/place_repository.dart';
 import '../services/current_location_service.dart';
 
@@ -54,7 +55,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
   @override
   void initState() {
     super.initState();
-    _repository = widget.repository ?? MockPlaceRepository(places: mockPlaces);
+    _repository = widget.repository ?? defaultPlaceRepository;
     if (!_savedPlacesInitialized) {
       for (final place in _repository.getSavedPlaces()) {
         _savedPlaces[place.id] = place;
@@ -86,7 +87,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
       _error = null;
       _loading = true;
     });
-    _debounce = Timer(const Duration(milliseconds: 250), () {
+    _debounce = Timer(_repository.debounceDuration, () {
       _loadMatches(query);
     });
   }
@@ -106,7 +107,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
     } catch (error) {
       if (!mounted || query != _controller.text.trim()) return;
       setState(() {
-        _error = 'Could not search local places: $error';
+        _error = 'Place search is unavailable: $error';
         _loading = false;
       });
     }
@@ -201,6 +202,8 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
                     textInputAction: TextInputAction.search,
                     decoration: InputDecoration(
                       hintText: 'Search places in Manila',
+                      helperText:
+                          'OpenStreetMap Nominatim · public rate limits apply',
                       prefixIcon: const Icon(Icons.search),
                       suffixIcon: query.isEmpty
                           ? null
@@ -466,7 +469,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
   @override
   void initState() {
     super.initState();
-    _repository = widget.repository ?? MockPlaceRepository(places: mockPlaces);
+    _repository = widget.repository ?? defaultPlaceRepository;
     _controller.text = widget.currentPlace?.name ?? '';
     _controller.addListener(_scheduleSearch);
     _focusNode.addListener(_handleFocusChange);
@@ -529,7 +532,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
       _selectedArea = null;
     });
     if (query.isEmpty) return;
-    _debounce = Timer(const Duration(milliseconds: 220), () {
+    _debounce = Timer(_repository.debounceDuration, () {
       _loadMatches(query);
     });
   }
@@ -549,7 +552,9 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
     } catch (error) {
       if (!mounted || query != _query) return;
       setState(() {
-        _error = 'Search is unavailable right now. Please try again.';
+        _error = error is PlaceSearchException
+            ? error.message
+            : 'Place search is unavailable right now. Please retry.';
         _loading = false;
       });
       debugPrint('QuickRoute place search failed: $error');
@@ -849,16 +854,25 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
               ),
             ),
             if (query.isNotEmpty && !_loading && _error == null)
-              Semantics(
-                liveRegion: true,
-                label: '${suggestions.length} place suggestions',
-                child: Text(
-                  '${suggestions.length} suggestions',
-                  style: const TextStyle(
-                    color: Color(0xFF77747A),
-                    fontSize: 11,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    liveRegion: true,
+                    label: '${suggestions.length} place suggestions',
+                    child: Text(
+                      '${suggestions.length} suggestions',
+                      style: const TextStyle(
+                        color: Color(0xFF77747A),
+                        fontSize: 11,
+                      ),
+                    ),
                   ),
-                ),
+                  const Text(
+                    'OpenStreetMap Nominatim · public rate limits apply',
+                    style: TextStyle(color: Color(0xFF77747A), fontSize: 10),
+                  ),
+                ],
               ),
             const SizedBox(height: 4),
             Focus(

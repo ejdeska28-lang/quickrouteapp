@@ -254,6 +254,21 @@ connection URL is configured. This prototype creates schema with SQLAlchemy
 metadata rather than versioned migrations; do not use that as a production
 migration strategy.
 
+## Place search and route geometry
+
+The planner searches OpenStreetMap Nominatim with a Philippines filter and a
+Metro Manila-biased viewbox, while displaying only results inside the app's
+Manila map bounds. Requests use an app-specific User-Agent, are serialized at
+the public service's one-request-per-second limit, cache recent results in
+memory, and show retryable errors.
+Search results are attributed to OpenStreetMap Nominatim in the UI.
+
+Selected route legs request GeoJSON geometry from OSRM-compatible walking and
+driving services. Configure `OSRM_WALKING_URL` and `OSRM_DRIVING_URL` in the
+local `.env` to use other compatible endpoints. The default driving demo is
+not traffic-aware; failures retain the approximate preview line and are shown
+in trip details.
+
 ## Local workflow
 
 From the project root in PowerShell:

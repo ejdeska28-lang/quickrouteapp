@@ -179,9 +179,37 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     ),
   );
 
-  Widget _selectedSection(QuickRouteState state) => state.showRouteDetails
-      ? RouteDetailView(state: state)
-      : RouteCardList(state: state);
+  Widget _selectedSection(QuickRouteState state) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (state.isRouteGeometryLoading)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: LinearProgressIndicator(),
+        ),
+      if (state.routeGeometryNotice case final notice?)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            notice,
+            style: const TextStyle(color: Color(0xFF963F4C), fontSize: 12),
+          ),
+        ),
+      if (state.selectedRoute.legs.any(
+        (leg) => leg.transportMode != 'Walk' && leg.transportMode != 'LRT-1',
+      ))
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Driving road geometry is approximate and does not include live traffic.',
+            style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
+          ),
+        ),
+      state.showRouteDetails
+          ? RouteDetailView(state: state)
+          : RouteCardList(state: state),
+    ],
+  );
 }
 
 class _NoTripState extends StatelessWidget {

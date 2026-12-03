@@ -29,6 +29,8 @@ class Place {
 }
 
 abstract interface class PlaceRepository {
+  Duration get debounceDuration;
+
   Future<List<Place>> search(
     String query, {
     PlaceFilter filter = PlaceFilter.all,
@@ -43,6 +45,9 @@ class MockPlaceRepository implements PlaceRepository {
   MockPlaceRepository({required this.places});
 
   final List<Place> places;
+
+  @override
+  Duration get debounceDuration => const Duration(milliseconds: 250);
 
   @override
   Future<List<Place>> search(

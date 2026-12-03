@@ -11,6 +11,8 @@ import 'package:quickroute/services/current_location_service.dart';
 import 'package:quickroute/core/trip_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_route_geometry_service.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -89,7 +91,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     await tester.pumpWidget(
       QuickRouteScope(
         notifier: state,
@@ -116,7 +120,9 @@ void main() {
 
   testWidgets('route pins expose change and remove actions', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
     final destination = mockPlaces.firstWhere((place) => place.id == 'eac');
     state
@@ -224,7 +230,9 @@ Future<void> _pumpMap(
   CurrentLocationService service,
 ) async {
   SharedPreferences.setMockInitialValues({});
-  final state = QuickRouteState();
+  final state = QuickRouteState(
+    routeGeometryService: FakeRouteGeometryService(),
+  );
   await tester.pumpWidget(
     QuickRouteScope(
       notifier: state,

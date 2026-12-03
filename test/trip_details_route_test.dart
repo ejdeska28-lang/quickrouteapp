@@ -5,6 +5,8 @@ import 'package:quickroute/data/mock_places.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_route_geometry_service.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -15,7 +17,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final state = QuickRouteState();
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
     var showResults = false;
     await tester.pumpWidget(
       QuickRouteScope(
