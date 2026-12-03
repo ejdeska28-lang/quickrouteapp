@@ -1,0 +1,299 @@
+# QuickRoute Phase 0: Architecture and Setup
+
+## Current project and environment
+
+The existing workspace is a Flutter starter project at the repository root.
+It has Android, iOS, and web platform folders, one `lib/main.dart` counter
+screen, and one counter widget test. It is not a Git repository, so Git history
+and worktree status are unavailable. The project was preserved in place; no
+application code or dependencies were changed in Phase 0.
+
+| Component | Inspection result |
+| --- | --- |
+| Flutter | 3.47.5 stable |
+| Dart | 3.13.4 |
+| Android SDK | Installed at `E:\Flutter\AndroidSDK`, platform 36; Android licenses accepted |
+| Java | Java 24 is selected by Flutter |
+| Git | 2.53.0 installed; this workspace has no `.git` directory |
+| Python | 3.13.14 installed; no backend project or dependency configuration exists yet |
+| Android device/emulator | None connected; no AVD images are available |
+| Other Flutter targets | Windows desktop and Edge are detected |
+| Optional host tooling | Chrome and Visual Studio are missing; not needed for Android builds |
+
+Flutter and the project's `android/local.properties` point to
+`E:\Flutter\AndroidSDK`, but the process-level `ANDROID_HOME` currently points
+to `C:\Android`. Align the Windows `ANDROID_HOME` user environment variable to
+the installed SDK before relying on tools that read it directly. The Flutter
+CLI currently resolves the correct SDK. Keep `android/local.properties`
+machine-local.
+
+`flutter doctor -v` reports the Android toolchain as ready. It reports Chrome
+and Visual Studio as unavailable; those toolchains are not required for the
+Android target. Device-based Android testing remains blocked until an emulator
+is configured or a device is connected.
+
+## Proposed architecture
+
+Use a small client/server design and keep the supported geography and
+transport data explicit:
+
+1. **Flutter mobile app** owns screens, user input, map presentation, GPS
+   permissions/location, and calls to the backend.
+2. **FastAPI backend** validates requests, enforces the supported-area policy,
+   composes walking/jeepney/LRT legs, ranks alternatives, and calls external
+   walking-routing services when configured.
+3. **Supabase PostgreSQL** stores verified landmarks, routes, stops, boarding
+   and drop-off points, LRT stations, and route metadata. Add PostGIS only if
+   spatial queries justify it.
+4. **Map and walking providers** supply map tiles and pedestrian route geometry.
+   Select providers only after checking pedestrian-routing support, attribution,
+   privacy, caching, and usage terms. Do not treat a car-routing profile as a
+   verified walking service.
+
+The backend is the source of truth for the supported coverage boundary. Keep
+the boundary in one configuration/data location and have APIs validate
+origin/destination consistently; do not scatter coordinate checks through
+screens or services. The precise Manila coverage polygon, EAC coordinates,
+transit routes, stops, and station connections must be verified with the
+researchers or authoritative sources before use. They are intentionally not
+invented in Phase 0. No live service or real-time vehicle data is assumed.
+
+### Suggested structure as implementation grows
+
+Keep the current Flutter package at the project root rather than wrapping it in
+a duplicate `mobile/quickroute_flutter` project. Add only folders needed by an
+approved phase:
+
+```text
+lib/
+  core/       # app configuration and shared infrastructure
+  models/     # typed domain/API models
+  services/   # API, location, and mapping integrations
+  screens/    # app screens
+  widgets/    # reusable UI components
+test/
+docs/
+backend/      # introduce when backend implementation is approved
+  app/
+    api/
+    models/
+    services/
+    database/
+    utils/
+  tests/
+  data/       # curated, provenance-documented research data only
+```
+
+Do not create empty folders or a backend skeleton before the corresponding
+implementation phase.
+
+## Dependency plan
+
+No dependencies were added in Phase 0.
+
+| When needed | Candidate | Purpose / selection note |
+| --- | --- | --- |
+| Phase 1 | `flutter_map` 8.3.2 | Flutter map widget, camera/layer support, and built-in tile caching |
+| Phase 1 | `latlong2` 0.10.1 | Geographic coordinates used by the map package |
+| Phase 1 | OpenStreetMap standard raster tiles | HTTPS tile endpoint; visible attribution, appropriate native User-Agent, and provider-compliant caching are configured |
+| Phase 2 | `geolocator` 14.1.2 | Location service checks and permission-aware current location |
+| Phase 4 | FastAPI, Pydantic, Uvicorn | Local read-only transit data and route-planning API |
+| Phase 4 | `http` | Flutter HTTP client for the transit API |
+| Phase 5 | SQLAlchemy and `psycopg` | PostgreSQL/Supabase schema, server-side persistence, and data retrieval |
+| Later data phase | PostGIS, if justified | Add spatial database features only when required; keep all database credentials on the backend |
+
+Verify platform support and provider terms before adding future dependencies.
+
+## Phase 1 implementation
+
+The app now opens to an interactive Flutter Map centered on Emilio Aguinaldo
+College-Manila, with a labeled EAC marker, pan/zoom gestures, zoom controls,
+per-tile loading indicators, tile error placeholders, and a visible retry
+message when tile requests fail. Route planning and transit data have not been
+added.
+
+The initial map center is approximately `14.5824218, 120.9863482`, from the
+OpenStreetMap listing for Emilio Aguinaldo College
+([OSM relation 11228659](https://www.openstreetmap.org/relation/11228659)).
+Treat this as a map marker location, not as the future route coverage boundary.
+
+Tiles use `https://tile.openstreetmap.org/{z}/{x}/{y}.png`. Attribution is
+always visible on the map. Native builds identify the tile requests using the
+non-template application package `org.quickroute.eacmanila`; web browsers send
+their normal User-Agent and Referer. `flutter_map` 8.3.2 enables its built-in
+HTTP-header-aware cache on native platforms, and web relies on browser caching.
+Use the public OSM tile service only for normal interactive prototype viewing;
+do not bulk-download, prefetch, or offer offline tiles. Its availability is
+best-effort and subject to the
+[OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+
+## Phase 2 implementation
+
+The map has a user-triggered, one-shot current-location action. It requests
+foreground location permission when needed, shows the current position and
+recenters the map after a successful fix, and provides actionable feedback for
+disabled location services, denied permissions, and permanently denied
+permissions. Android declares coarse and fine location permissions; iOS uses
+the when-in-use purpose string. The app does not request background location
+or continuously track the user.
+
+## Phase 2 verification record
+
+- `flutter analyze`: passed with no issues.
+- `flutter test`: passed (five map and location widget tests).
+- Android debug APK: Gradle `assembleDebug` passed with Kotlin incremental
+  compilation disabled for that invocation due to an incremental-cache issue.
+- Live GPS and native permission prompts remain unverified because no Android
+  emulator or device is configured.
+
+## Phase 3 implementation
+
+The map now links to a local transit planner. Riders choose origin and
+destination from GTFS stops and can see direct or one-transfer route patterns.
+The backend loads the GTFS stops, routes, trips, stop times, and route-mode
+mapping, validates their references, and builds ride segments from the ordered
+stops in each trip.
+
+The planner is intentionally limited to the data's City of Manila coverage and
+at most one transfer. It does not estimate travel time, use the historical
+stop times as a current timetable, draw road-route geometry, or calculate
+fares. The source feed is Sakay.ph / DOTC data from approximately 2013-15; its
+calendar dates were extended during feed preparation and do not mean those
+services are currently operating. Vehicle subtype is absent, preventing a
+reliable road-mode fare estimate. The fare and schedule reference files are
+retained for future review, not used to make unsupported promises.
+
+The data manifest counts and internal GTFS references were checked before use:
+the 599 route IDs have corresponding route modes; route, trip, and stop IDs are
+unique; and route, service, trip, and stop references are consistent. This
+validation does not establish that historical routes are current or
+operational. Review the
+[GTFS README](data/gtfs/README.md) and [DOTC license](data/gtfs/LICENSE.md)
+before redistributing or changing how the data is used.
+
+## Phase 3 verification record
+
+- `flutter analyze`: passed with no issues.
+- `flutter test`: passed (nine tests), covering the bundled 531-stop feed, a
+  direct LRT-1 route, transfer search, disconnected stops, and the route-search
+  UI.
+- Android debug APK: Gradle `assembleDebug` passed with Kotlin incremental
+  compilation disabled for that invocation.
+
+## Phase 4 implementation
+
+The local FastAPI service exposes `/health`, paginated `/api/v1/stops` search,
+and `/api/v1/routes/plan`. Transit CSV data is loaded and validated once when
+the service starts; the API is read-only and has no database or secrets. Route
+requests accept stop IDs, validate that both are in the loaded City of Manila
+feed, and return direct and up-to-one-transfer options in the Phase 3 ranking
+order. It does not expose the historical stop times as live departures.
+
+The Flutter app fetches the complete stop list in bounded pages and submits
+route searches to the backend. Its default API URL targets localhost on desktop
+and web and the Android emulator host bridge on Android; it can be overridden
+with `QUICKROUTE_API_BASE_URL`. Debug Android builds allow cleartext HTTP for
+local development only. Release Android builds retain platform cleartext
+defaults. For a physical device, use the development computer's LAN address
+only on a trusted network.
+
+## Phase 4 verification record
+
+- Backend: `pytest` passed (four API tests for bundled GTFS access, stop search,
+  route ordering, unknown stop handling, and request bounds).
+- Flutter: `flutter analyze` passed; `flutter test` passed (eight tests,
+  including API pagination, response parsing, backend error handling, and
+  planner UI).
+- The backend reads the bundled GTFS directory directly; the client no longer
+  bundles a second copy of the large route/trip/stop-time files.
+- The service was exercised through in-process API tests. End-to-end testing
+  from an Android device/emulator remains pending.
+
+## Phase 4.5 security hardening
+
+The FastAPI service now uses an exact CORS origin allowlist configured through
+`QUICKROUTE_CORS_ORIGINS`, with separate development defaults and an empty
+production default. Production requires explicitly configured HTTPS browser
+origins and disables interactive API documentation. Credentials are disabled;
+CORS is not authentication and does not secure native app requests.
+
+The Flutter API client accepts HTTP only in debug builds, keeps its 15-second
+request timeout, avoids displaying backend error details, and validates
+geographic coordinate ranges. Backend request validation rejects unexpected
+fields and bounds inputs. GPS remains user-triggered, foreground-only,
+unpersisted, and is not sent to the backend. `.env` files are ignored, with a
+placeholder-only `.env.example` for local configuration. See
+[security.md](security.md) for setup, test coverage, and remaining risks.
+
+No production host or domain is configured. The backend remains a local,
+read-only prototype without authentication or rate limiting. Device-level GPS
+and network validation remains pending; see the security document before any
+public deployment.
+
+## Phase 5 backend and database foundation
+
+The existing FastAPI service was retained and extended with SQLAlchemy models
+for locations, transport modes, jeepney routes/stops/segments, LRT lines and
+stations, and station connections. A server-only `DATABASE_URL` connects to
+Supabase PostgreSQL through psycopg; remote PostgreSQL URLs require TLS. On
+startup, the schema is created and the existing 2013–15 GTFS feed is seeded
+only when the locations table is empty.
+
+The database API provides location listing/search, historical jeepney route
+and LRT line retrieval, nearby LRT station lookup, and a database readiness
+health check. The legacy Phase 4 endpoints remain available without a database;
+the new data endpoints return `503` until `DATABASE_URL` is configured.
+`lrt_station_connections` is intentionally left unseeded because the feed does
+not supply verified transfer-connection data. See [api.md](api.md) for table
+details, endpoint parameters, and Supabase setup.
+
+Backend tests passed (15 tests) against an in-memory SQLite database. A
+separate smoke check seeded the bundled GTFS data into SQLite and exercised
+the new endpoints. A live Supabase connection is unverified because no project
+connection URL is configured. This prototype creates schema with SQLAlchemy
+metadata rather than versioned migrations; do not use that as a production
+migration strategy.
+
+## Local workflow
+
+From the project root in PowerShell:
+
+```powershell
+flutter pub get
+flutter analyze
+flutter test
+flutter devices
+flutter run -d <device-id> --dart-define=QUICKROUTE_API_BASE_URL=http://10.0.2.2:8000
+```
+
+For Android, configure an Android Virtual Device in Android Studio or connect an
+Android device with USB debugging enabled. Confirm it appears in the output of `flutter devices` before running the app.
+Start the local backend as described in [README.md](../README.md) before opening
+the planner. The Android emulator host URL shown above differs from the loopback
+address used by desktop and web.
+
+## Phase 0 verification record
+
+- `flutter doctor -v`: Android toolchain ready; Chrome and Visual Studio
+  unavailable as noted above.
+- `flutter devices`: Windows and Edge detected; no Android target detected.
+- `flutter build apk --debug`: passed; generated the debug APK. Gradle emitted
+  Java restricted-native-access and Android SDK XML version warnings.
+- `flutter analyze`: passed with no issues.
+- `flutter test`: passed (one existing starter counter test).
+- Git is installed, but `git status` cannot run because the workspace is not a
+  Git repository.
+
+## Phase 1 verification record
+
+- `flutter analyze`: passed with no issues.
+- `flutter test`: passed (one focused EAC map widget test).
+- `flutter build apk --debug`: passed.
+- Web preview: map tiles, EAC marker, zoom controls, and visible attribution
+  rendered in the browser.
+- Android runtime testing was not possible because no Android emulator or
+  device is configured.
+
+Phase 5 is partially implemented pending Supabase connection verification.
+Validate GPS on a device when one is available, and wait for approval before
+starting Phase 6.
