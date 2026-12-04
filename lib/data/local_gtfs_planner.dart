@@ -35,23 +35,27 @@ class LocalGtfsPlanner {
   final Map<String, _GtfsStop> _stops;
   final TransitFareRules _fareRules;
   final Map<String, List<_RoutePattern>> _patternsByStop;
+  final Map<
+    (double, double, double),
+    List<({_GtfsStop stop, int distanceMeters})>
+  >
+  _nearbyStopCache = {};
 
   static Future<LocalGtfsPlanner> loadFromAssets({AssetBundle? bundle}) async {
     try {
-      final values = <String, String>{};
-      for (final entry in _assetPaths.entries) {
-        values[entry.key] = await (bundle ?? rootBundle).loadString(
-          entry.value,
-        );
-      }
-      return LocalGtfsPlanner.fromCsvTexts(
-        stops: values['stops']!,
-        routes: values['routes']!,
-        trips: values['trips']!,
-        stopTimes: values['stopTimes']!,
-        frequencies: values['frequencies']!,
-        routeModes: values['routeModes']!,
-        fareConfig: values['fares']!,
+      final assetBundle = bundle ?? rootBundle;
+      final entries = _assetPaths.entries.toList(growable: false);
+      final contents = await Future.wait(
+        entries.map((entry) => assetBundle.loadString(entry.value)),
+      );
+      final values = <String, String>{
+        for (var index = 0; index < entries.length; index++)
+          entries[index].key: contents[index],
+      };
+      return await compute(
+        _parsePlannerAssets,
+        values,
+        debugLabel: 'parse local GTFS assets',
       );
     } on FlutterError catch (error) {
       throw TransitDataException(
@@ -504,8 +508,21 @@ class LocalGtfsPlanner {
     LatLng point,
     double maximumDistance,
   ) {
+    final cacheKey = (point.latitude, point.longitude, maximumDistance);
+    final cached = _nearbyStopCache[cacheKey];
+    if (cached != null) return cached;
+
     final candidates = <({_GtfsStop stop, int distanceMeters})>[];
+    final latitudeRadius = maximumDistance / 110000;
+    final longitudeScale = math.cos(point.latitude * math.pi / 180).abs();
+    final longitudeRadius = longitudeScale < 0.1
+        ? 360.0
+        : maximumDistance / (100000 * longitudeScale);
     for (final stop in _stops.values) {
+      if ((stop.location.latitude - point.latitude).abs() > latitudeRadius ||
+          (stop.location.longitude - point.longitude).abs() > longitudeRadius) {
+        continue;
+      }
       final distance = const Distance()
           .as(LengthUnit.Meter, point, stop.location)
           .round();
@@ -514,7 +531,15 @@ class LocalGtfsPlanner {
       }
     }
     candidates.sort((a, b) => a.distanceMeters.compareTo(b.distanceMeters));
-    return candidates.take(5).toList();
+    final nearestStops =
+        List<({_GtfsStop stop, int distanceMeters})>.unmodifiable(
+          candidates.take(5),
+        );
+    if (_nearbyStopCache.length >= 64) {
+      _nearbyStopCache.remove(_nearbyStopCache.keys.first);
+    }
+    _nearbyStopCache[cacheKey] = nearestStops;
+    return nearestStops;
   }
 
   Segment _walkingSegment(Place from, Place to, int distanceMeters) => Segment(
@@ -579,6 +604,17 @@ class LocalGtfsPlanner {
       value.toLowerCase().replaceAll(RegExp('[^a-z0-9-]+'), '-');
 }
 
+LocalGtfsPlanner _parsePlannerAssets(Map<String, String> values) =>
+    LocalGtfsPlanner.fromCsvTexts(
+      stops: values['stops']!,
+      routes: values['routes']!,
+      trips: values['trips']!,
+      stopTimes: values['stopTimes']!,
+      frequencies: values['frequencies']!,
+      routeModes: values['routeModes']!,
+      fareConfig: values['fares']!,
+    );
+
 class _GtfsStop {
   const _GtfsStop({
     required this.id,
@@ -632,24 +668,30 @@ class _GtfsTripPattern {
 }
 
 class _RoutePattern {
-  _RoutePattern({required this.route, required this.stopIds});
+  _RoutePattern({required this.route, required this.stopIds})
+    : _indicesByStop = _indexStopIds(stopIds);
 
   final _GtfsRoute route;
   final List<String> stopIds;
   final List<_GtfsTripPattern> trips = [];
+  final Map<String, List<int>> _indicesByStop;
+  final Map<(int, int), int> _durationCache = {};
+  final Map<(int, int), double> _distanceCache = {};
+  static const _maximumCachedIntervals = 256;
+  late final double? averageHeadwaySeconds = _calculateAverageHeadwaySeconds();
 
-  List<int> indicesOf(String stopId) => [
-    for (var index = 0; index < stopIds.length; index++)
-      if (stopIds[index] == stopId) index,
-  ];
+  List<int> indicesOf(String stopId) => _indicesByStop[stopId] ?? const <int>[];
 
-  double? get averageHeadwaySeconds {
+  double? _calculateAverageHeadwaySeconds() {
     final values = [for (final trip in trips) ...trip.headways];
     if (values.isEmpty) return null;
     return values.reduce((total, value) => total + value) / values.length;
   }
 
   int? durationMinutes(int startIndex, int endIndex) {
+    final key = (startIndex, endIndex);
+    final cached = _durationCache[key];
+    if (cached != null) return cached;
     final durations = <int>[];
     for (final trip in trips) {
       if (endIndex >= trip.times.length) continue;
@@ -661,7 +703,11 @@ class _RoutePattern {
     if (durations.isEmpty) return null;
     durations.sort();
     final median = durations[durations.length ~/ 2];
-    return math.max(1, (median / 60).round());
+    final result = math.max(1, (median / 60).round());
+    if (_durationCache.length < _maximumCachedIntervals) {
+      _durationCache[key] = result;
+    }
+    return result;
   }
 
   double distanceKm(
@@ -669,6 +715,9 @@ class _RoutePattern {
     int endIndex,
     Map<String, _GtfsStop> stops,
   ) {
+    final key = (startIndex, endIndex);
+    final cached = _distanceCache[key];
+    if (cached != null) return cached;
     var meters = 0.0;
     for (var index = startIndex + 1; index <= endIndex; index++) {
       meters += const Distance().as(
@@ -677,7 +726,22 @@ class _RoutePattern {
         stops[stopIds[index]]!.location,
       );
     }
-    return meters / 1000;
+    final distanceKm = meters / 1000;
+    if (_distanceCache.length < _maximumCachedIntervals) {
+      _distanceCache[key] = distanceKm;
+    }
+    return distanceKm;
+  }
+
+  static Map<String, List<int>> _indexStopIds(List<String> stopIds) {
+    final indices = <String, List<int>>{};
+    for (var index = 0; index < stopIds.length; index++) {
+      indices.putIfAbsent(stopIds[index], () => []).add(index);
+    }
+    return {
+      for (final entry in indices.entries)
+        entry.key: List<int>.unmodifiable(entry.value),
+    };
   }
 }
 

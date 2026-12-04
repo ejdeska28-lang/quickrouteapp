@@ -451,6 +451,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           subdomains: MapConfig.tileSubdomains,
           userAgentPackageName: MapConfig.userAgentPackageName,
           maxNativeZoom: MapConfig.maxNativeZoom,
+          tileBounds: MapConfig.bounds,
         ),
         if (otherRoutes.isNotEmpty)
           PolylineLayer(

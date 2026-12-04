@@ -771,9 +771,14 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     try {
       final location = await _locationService.getCurrentLocation();
       if (!mounted) return;
-      setState(() => _currentLocation = location);
+      if (_currentLocation != location) {
+        setState(() => _currentLocation = location);
+      }
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      _mapController.move(location, _mapController.camera.zoom);
+      final camera = _mapController.camera;
+      if (const Distance().as(LengthUnit.Meter, camera.center, location) > 5) {
+        _mapController.move(location, camera.zoom);
+      }
     } on CurrentLocationFailure catch (failure) {
       if (mounted) _showLocationFailure(failure.reason);
     } on PlatformException catch (error) {
@@ -910,7 +915,12 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     }
   }
 
-  Widget _buildTile(BuildContext context, Widget tileWidget, TileImage tile) {
+  Widget _buildTile(
+    BuildContext context,
+    Widget tileWidget,
+    TileImage tile, {
+    required bool highContrast,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
 
     return AnimatedBuilder(
@@ -942,7 +952,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
           );
         }
 
-        return QuickRouteScope.of(context).highContrast
+        return highContrast
             ? ColorFiltered(
                 colorFilter: const ColorFilter.matrix([
                   0.78,
@@ -1034,7 +1044,13 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               subdomains: MapConfig.tileSubdomains,
               userAgentPackageName: MapConfig.userAgentPackageName,
               maxNativeZoom: MapConfig.maxNativeZoom,
-              tileBuilder: _buildTile,
+              tileBounds: MapConfig.bounds,
+              tileBuilder: (context, tileWidget, tile) => _buildTile(
+                context,
+                tileWidget,
+                tile,
+                highContrast: _tripState.highContrast,
+              ),
               errorTileCallback: (_, error, _) => _onTileError(error),
             ),
             PolylineLayer(polylines: _routePolylines),

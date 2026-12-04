@@ -153,6 +153,7 @@ class _CartoMapSurfaceState extends State<CartoMapSurface> {
         subdomains: MapConfig.tileSubdomains,
         userAgentPackageName: MapConfig.userAgentPackageName,
         maxNativeZoom: MapConfig.maxNativeZoom,
+        tileBounds: MapConfig.bounds,
         tileBuilder: (context, tileWidget, tile) => tileWidget,
       ),
       PolylineLayer(

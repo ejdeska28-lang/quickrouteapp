@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,46 @@ import 'package:quickroute/data/nominatim_place_repository.dart';
 import 'package:quickroute/data/place_repository.dart';
 
 void main() {
+  test('coalesces overlapping identical searches into one request', () async {
+    final responseCompleter = Completer<http.Response>();
+    var requestCount = 0;
+    final repository = NominatimPlaceRepository(
+      client: MockClient((_) {
+        requestCount++;
+        return responseCompleter.future;
+      }),
+      baseUri: Uri.https('nominatim.test', '/search'),
+      minimumRequestInterval: Duration.zero,
+    );
+
+    final allPlaces = repository.search('EAC');
+    final stations = repository.search('eac', filter: PlaceFilter.stations);
+    await Future<void>.delayed(Duration.zero);
+    expect(requestCount, 1);
+
+    responseCompleter.complete(
+      http.Response(
+        jsonEncode([
+          {
+            'osm_type': 'node',
+            'osm_id': 123,
+            'lat': '14.5824',
+            'lon': '120.9863',
+            'name': 'EAC Manila',
+            'category': 'amenity',
+            'type': 'university',
+          },
+        ]),
+        200,
+      ),
+    );
+
+    expect((await allPlaces).single.name, 'EAC Manila');
+    expect(await stations, isEmpty);
+    expect(repository.debounceDuration, const Duration(milliseconds: 400));
+    expect(requestCount, 1);
+  });
+
   test(
     'searches Nominatim with a Manila-biased query and identifying headers',
     () async {

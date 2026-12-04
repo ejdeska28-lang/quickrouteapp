@@ -28,9 +28,10 @@ class NominatimPlaceRepository implements PlaceRepository {
   final Uri _baseUri;
   final Duration minimumRequestInterval;
   final Map<String, List<Place>> _searchCache = {};
+  final Map<String, Future<List<Place>>> _pendingSearches = {};
 
   @override
-  Duration get debounceDuration => const Duration(milliseconds: 1100);
+  Duration get debounceDuration => const Duration(milliseconds: 400);
 
   @override
   Future<List<Place>> search(
@@ -42,10 +43,31 @@ class NominatimPlaceRepository implements PlaceRepository {
     final cacheKey = trimmedQuery.toLowerCase();
     final cached = _searchCache[cacheKey];
     if (cached != null) return _filterPlaces(cached, filter);
+    final pending = _pendingSearches[cacheKey];
+    if (pending != null) {
+      return pending.then((places) => _filterPlaces(places, filter));
+    }
 
+    final search = _fetchPlaces(trimmedQuery);
+    _pendingSearches[cacheKey] = search;
+    try {
+      final places = await search;
+      if (_searchCache.length >= 100) {
+        _searchCache.remove(_searchCache.keys.first);
+      }
+      _searchCache[cacheKey] = places;
+      return _filterPlaces(places, filter);
+    } finally {
+      if (identical(_pendingSearches[cacheKey], search)) {
+        _pendingSearches.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<List<Place>> _fetchPlaces(String query) async {
     final uri = _baseUri.replace(
       queryParameters: {
-        'q': trimmedQuery,
+        'q': query,
         'format': 'jsonv2',
         'addressdetails': '1',
         'countrycodes': 'ph',
@@ -98,9 +120,7 @@ class NominatimPlaceRepository implements PlaceRepository {
       places.add(place);
     }
     final immutablePlaces = List<Place>.unmodifiable(places);
-    if (_searchCache.length >= 100) _searchCache.remove(_searchCache.keys.first);
-    _searchCache[cacheKey] = immutablePlaces;
-    return _filterPlaces(immutablePlaces, filter);
+    return immutablePlaces;
   }
 
   Future<http.Response> _pacedGet(Uri uri) {

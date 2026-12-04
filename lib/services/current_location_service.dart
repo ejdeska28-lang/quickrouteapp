@@ -32,33 +32,52 @@ abstract interface class CurrentLocationService {
 class GeolocatorCurrentLocationService implements CurrentLocationService {
   const GeolocatorCurrentLocationService();
 
+  static const _cachedLocationLifetime = Duration(seconds: 15);
+  static const _lastKnownLocationLifetime = Duration(seconds: 45);
+  static const _maximumLastKnownAccuracyMeters = 100.0;
+  static LatLng? _cachedLocation;
+  static DateTime? _cachedLocationAt;
+  static Future<LatLng>? _locationRequest;
+
   @override
-  Future<LatLng> getCurrentLocation() async {
+  Future<LatLng> getCurrentLocation() {
+    final request = _locationRequest;
+    if (request != null) return request;
+
+    late final Future<LatLng> acquisition;
+    acquisition = _acquireLocation()
+        .then((location) {
+          _cachedLocation = location;
+          _cachedLocationAt = DateTime.now();
+          return location;
+        })
+        .whenComplete(() {
+          if (identical(_locationRequest, acquisition)) {
+            _locationRequest = null;
+          }
+        });
+    _locationRequest = acquisition;
+    return acquisition;
+  }
+
+  Future<LatLng> _acquireLocation() async {
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw const CurrentLocationFailure(
-          LocationFailureReason.serviceDisabled,
+      await _checkLocationAccess();
+      final cachedLocation = _cachedLocation;
+      final cachedAt = _cachedLocationAt;
+      if (cachedLocation != null && cachedAt != null) {
+        final age = DateTime.now().difference(cachedAt);
+        if (age >= Duration.zero && age <= _cachedLocationLifetime) {
+          return cachedLocation;
+        }
+      }
+      final lastKnownPosition = await Geolocator.getLastKnownPosition();
+      if (lastKnownPosition != null &&
+          _isUsableLastKnownPosition(lastKnownPosition)) {
+        return LatLng(
+          lastKnownPosition.latitude,
+          lastKnownPosition.longitude,
         );
-      }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-
-      switch (permission) {
-        case LocationPermission.denied:
-          throw const CurrentLocationFailure(
-            LocationFailureReason.permissionDenied,
-          );
-        case LocationPermission.deniedForever:
-          throw const CurrentLocationFailure(
-            LocationFailureReason.permissionDeniedForever,
-          );
-        case LocationPermission.whileInUse:
-        case LocationPermission.always:
-        case LocationPermission.unableToDetermine:
-          break;
       }
 
       final position = await Geolocator.getCurrentPosition(
@@ -101,6 +120,48 @@ class GeolocatorCurrentLocationService implements CurrentLocationService {
       debugPrint('Geolocator platform error: $error');
       throw const CurrentLocationFailure(LocationFailureReason.unavailable);
     }
+  }
+
+  Future<void> _checkLocationAccess() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      throw const CurrentLocationFailure(LocationFailureReason.serviceDisabled);
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+
+    switch (permission) {
+      case LocationPermission.denied:
+        throw const CurrentLocationFailure(
+          LocationFailureReason.permissionDenied,
+        );
+      case LocationPermission.deniedForever:
+        throw const CurrentLocationFailure(
+          LocationFailureReason.permissionDeniedForever,
+        );
+      case LocationPermission.whileInUse:
+      case LocationPermission.always:
+      case LocationPermission.unableToDetermine:
+        return;
+    }
+  }
+
+  bool _isUsableLastKnownPosition(Position? position) {
+    if (position == null ||
+        !position.accuracy.isFinite ||
+        position.accuracy > _maximumLastKnownAccuracyMeters ||
+        !position.latitude.isFinite ||
+        position.latitude < -90 ||
+        position.latitude > 90 ||
+        !position.longitude.isFinite ||
+        position.longitude < -180 ||
+        position.longitude > 180) {
+      return false;
+    }
+    final age = DateTime.now().difference(position.timestamp);
+    return age >= Duration.zero && age <= _lastKnownLocationLifetime;
   }
 
   @override

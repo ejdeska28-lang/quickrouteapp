@@ -45,6 +45,7 @@ void main() {
     final tileLayer = map.children.whereType<TileLayer>().single;
     expect(tileLayer.urlTemplate, MapConfig.tileUrlTemplate);
     expect(tileLayer.maxNativeZoom, MapConfig.maxNativeZoom);
+    expect(tileLayer.tileBounds, MapConfig.bounds);
     expect(tileLayer.tileBuilder, isNotNull);
     expect(tileLayer.errorTileCallback, isNotNull);
 
