@@ -316,15 +316,7 @@ class QuickRouteState extends ChangeNotifier {
 
   void recenterHomeMap() {
     _homeRecenterVersion++;
-    final sampaloc = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
-    if (_originPlace == null) {
-      notifyListeners();
-      return;
-    }
-    _isNavigating = false;
-    _navigationStepIndex = 0;
-    _originPlace = sampaloc;
-    _updateRoutes();
+    notifyListeners();
   }
 
   void startNavigation() {
@@ -928,7 +920,7 @@ class QuickRouteState extends ChangeNotifier {
   DateTime _departureTimeForChoice() {
     final now = _clock();
     final match = RegExp(
-      r'^(\d{1,2}):(\d{2})\s*(AM|PM)$',
+      r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
       caseSensitive: false,
     ).firstMatch(_departureChoice.trim());
     if (match == null) return now;

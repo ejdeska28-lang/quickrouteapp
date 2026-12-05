@@ -46,6 +46,74 @@ void main() {
     expect(state.selectedRouteGeometry, isEmpty);
   });
 
+  test('selected departure time is applied to GTFS service lookup', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 12, 6, 0, 41),
+    );
+    await state.transitDataReady;
+    await state.setPreferredTransports({'LRT-1'});
+    await state.setMaximumWalkingDistance(0);
+    final origin = Place(
+      id: 'vito-cruz',
+      name: 'Vito Cruz LRT',
+      area: 'Manila',
+      type: PlaceType.station,
+      location: const LatLng(14.5636, 120.995),
+    );
+    final destination = Place(
+      id: 'pedro-gil',
+      name: 'Pedro Gil LRT',
+      area: 'Manila',
+      type: PlaceType.station,
+      location: const LatLng(14.5763, 120.988),
+    );
+    state
+      ..setOriginPlace(origin)
+      ..setDestinationPlace(destination);
+
+    expect(state.routes, isEmpty);
+    await state.setDepartureChoice('Depart at 8:00 AM');
+
+    expect(state.routes, isNotEmpty);
+    expect(state.selectedRoute.departureTime, DateTime(2026, 12, 6, 8));
+  });
+
+  test('recentring home map preserves the selected trip endpoints', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    await state.transitDataReady;
+    final origin = Place(
+      id: 'origin',
+      name: 'North Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.56, 120.98),
+    );
+    final destination = Place(
+      id: 'destination',
+      name: 'South Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.57, 120.98),
+    );
+    state
+      ..setOriginPlace(origin)
+      ..setDestinationPlace(destination);
+    final routeId = state.selectedRoute.id;
+
+    state.recenterHomeMap();
+
+    expect(state.originPlace, origin);
+    expect(state.destinationPlace, destination);
+    expect(state.selectedRoute.id, routeId);
+  });
+
   test('Sampaloc to EAC plans only paths within the walking limit', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
