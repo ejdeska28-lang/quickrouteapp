@@ -933,6 +933,21 @@ def _build_rides(
                     end_time = ordered_times[end]
                     departure_seconds = start_time[3]
                     arrival_seconds = end_time[2]
+                    first_departure = ordered_times[0][3]
+                    frequency_offset = (
+                        departure_seconds - first_departure
+                        if departure_seconds is not None
+                        and first_departure is not None
+                        else 0
+                    )
+                    frequencies = tuple(
+                        FrequencyWindow(
+                            window.start_seconds + frequency_offset,
+                            window.end_seconds + frequency_offset,
+                            window.headway_seconds,
+                        )
+                        for window in trip_frequencies.get(trip_id, ())
+                    )
                     duration_minutes = None
                     if departure_seconds is not None and arrival_seconds is not None:
                         duration_seconds = arrival_seconds - departure_seconds
@@ -943,7 +958,7 @@ def _build_rides(
                             trip_services.get(trip_id),
                             departure_seconds,
                             duration_minutes,
-                            trip_frequencies.get(trip_id, ()),
+                            frequencies,
                         )
                     )
                 shape_geometry = next(

@@ -877,8 +877,9 @@ class _RoutePattern {
         departureTime.minute * 60 +
         departureTime.second;
     for (final trip in _activeTripsAt(departureTime)) {
-      if (trip.frequencies.isNotEmpty) {
-        if (trip.frequencies.any(
+      final frequencies = _frequenciesAt(trip, boardingIndex);
+      if (frequencies.isNotEmpty) {
+        if (frequencies.any(
           (frequency) => frequency.includes(serviceSeconds),
         )) {
           return true;
@@ -891,6 +892,28 @@ class _RoutePattern {
       }
     }
     return false;
+  }
+
+  List<_GtfsFrequency> _frequenciesAt(
+    _GtfsTripPattern trip,
+    int boardingIndex,
+  ) {
+    if (trip.frequencies.isEmpty ||
+        boardingIndex >= trip.times.length ||
+        trip.times.isEmpty) {
+      return trip.frequencies;
+    }
+    final offset =
+        trip.times[boardingIndex].departureSeconds -
+        trip.times.first.departureSeconds;
+    return [
+      for (final frequency in trip.frequencies)
+        _GtfsFrequency(
+          startSeconds: frequency.startSeconds + offset,
+          endSeconds: frequency.endSeconds + offset,
+          headwaySeconds: frequency.headwaySeconds,
+        ),
+    ];
   }
 
   List<LatLng>? geometryForInterval(LatLng boarding, LatLng alighting) {
@@ -910,7 +933,7 @@ class _RoutePattern {
         departureTime.second;
     final headways = [
       for (final trip in _activeTripsAt(departureTime))
-        for (final frequency in trip.frequencies)
+        for (final frequency in _frequenciesAt(trip, boardingIndex))
           if (frequency.includes(serviceSeconds)) frequency.headwaySeconds,
     ];
     if (headways.isNotEmpty) {

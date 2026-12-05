@@ -2,6 +2,7 @@ import json
 import os
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -330,6 +331,47 @@ T1,07:00:00,08:00:00,600,0
     assert route["legs"][0]["wait_minutes"] == 5
     assert sunday_payload["routes"] == []
     assert off_schedule_payload["routes"] == []
+
+
+def test_frequency_window_is_shifted_for_downstream_boarding() -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,First stop,14.5800,120.9800
+B,Middle stop,14.5900,120.9800
+C,Last stop,14.6000,120.9800
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Timed route
+""",
+        trips_csv="""route_id,service_id,trip_id
+R1,WK,T1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+T1,3,C,07:40:00,07:40:00
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+""",
+        calendar_csv="""service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+WK,1,1,1,1,1,1,1,20200101,20351231
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,600,0
+""",
+    )
+
+    routes = data.plan_stop_ids(
+        "B",
+        "C",
+        5,
+        datetime.fromisoformat("2026-02-02T08:10:00+08:00"),
+    )
+
+    assert len(routes) == 1
+    assert routes[0]["rides"][0]["estimated_minutes"] == 20
+    assert routes[0]["rides"][0]["wait_minutes"] == 5
 
 
 def test_plan_validation_and_body_limit(monkeypatch: pytest.MonkeyPatch) -> None:

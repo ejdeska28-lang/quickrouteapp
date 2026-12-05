@@ -173,6 +173,62 @@ R1,jeepney
     expect(outsideFrequencyWindow, isEmpty);
   });
 
+  test('shifts frequency windows for a downstream boarding stop', () {
+    final planner = LocalGtfsPlanner.fromCsvTexts(
+      stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,First stop,14.58,120.98
+B,Middle stop,14.59,120.98
+C,Last stop,14.60,120.98
+''',
+      routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,Timed route
+''',
+      trips: '''
+route_id,service_id,trip_id
+R1,WK,T1
+''',
+      stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+T1,3,C,07:40:00,07:40:00
+''',
+      frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,600,0
+''',
+      calendar: '''
+service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+WK,1,1,1,1,1,1,1,20200101,20351231
+''',
+      routeModes: '''
+route_id,mode
+R1,jeepney
+''',
+      fareConfig: _fareConfig,
+    );
+
+    final routes = planner.plan(
+      origin: _place('middle', 'Middle', 14.59, 120.98),
+      destination: _place('last', 'Last', 14.60, 120.98),
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 2, 2, 8, 10),
+      allowedModes: const {'Jeepney'},
+    );
+
+    expect(routes, hasLength(1));
+    expect(routes.single.waitingMinutes, 5);
+    expect(
+      routes.single.legs
+          .where((leg) => leg.transportMode != 'Walk')
+          .single
+          .estimatedMinutes,
+      20,
+    );
+  });
+
   test('bundled Manila GTFS supports a station-matrix LRT-1 fare', () async {
     final planner = await LocalGtfsPlanner.loadFromAssets();
     final routes = planner.plan(
