@@ -46,6 +46,7 @@ class Segment {
     String? endName,
     this._distanceMeters,
     this._instructions,
+    this.durationAvailable = true,
   }) : geometry = geometry ?? path,
        routeName = routeName ?? direction,
        startName = startName ?? origin,
@@ -69,6 +70,7 @@ class Segment {
   final String endName;
   final int? _distanceMeters;
   final String? _instructions;
+  final bool durationAvailable;
 
   int get durationMinutes => estimatedMinutes;
   int get stopCount => stops ?? 0;
@@ -112,6 +114,7 @@ class Segment {
     distanceMeters: _distanceMeters,
     instructions: _instructions,
     fareQuote: fareQuote,
+    durationAvailable: durationAvailable,
   );
 }
 
@@ -137,6 +140,7 @@ class RouteOption {
     this.waitingMinutes = 0,
     this.headwayEstimateAvailable = false,
     this.dataSource,
+    this.durationAvailable = true,
   });
 
   final String id;
@@ -157,6 +161,7 @@ class RouteOption {
   final int waitingMinutes;
   final bool headwayEstimateAvailable;
   final String? dataSource;
+  final bool durationAvailable;
 
   int get totalMinutes => estimatedMinutes;
   int get walkMeters => walkingDistance;
@@ -271,6 +276,7 @@ class RouteOption {
     List<LatLng>? geometry,
     bool? isRecommended,
     Set<String>? tags,
+    bool? durationAvailable,
   }) => RouteOption(
     id: id ?? this.id,
     label: label ?? this.label,
@@ -290,6 +296,7 @@ class RouteOption {
     waitingMinutes: waitingMinutes,
     headwayEstimateAvailable: headwayEstimateAvailable,
     dataSource: dataSource,
+    durationAvailable: durationAvailable ?? this.durationAvailable,
   );
 }
 

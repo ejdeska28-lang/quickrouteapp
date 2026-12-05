@@ -1,0 +1,11 @@
+1services:
+  - type: web
+    name: quickroute-transit-api
+    runtime: python
+    rootDir: backend
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python app/main.py
+    healthCheckPath: /health
+    envVars:
+      - key: QUICKROUTE_ENV
+        value: production

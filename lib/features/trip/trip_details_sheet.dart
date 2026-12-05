@@ -137,6 +137,31 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
 
   Widget _noTripContent(QuickRouteState state) {
     final transitError = state.transitDataError;
+    if (state.hasPlannedTrip && state.isApiRouteLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 12),
+            Expanded(child: Text('Checking live transit routes…')),
+          ],
+        ),
+      );
+    }
+    if (state.apiRouteNotice != null) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(
+          state.apiRouteNotice!,
+          style: const TextStyle(color: Color(0xFF887775)),
+        ),
+      );
+    }
     if (state.hasPlannedTrip && state.isTransitDataLoading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 24),
@@ -1060,8 +1085,10 @@ class _ModeCard extends StatelessWidget {
         subtitle: Text(
           route == null
               ? 'No matching GTFS route'
-              : '${route!.estimatedMinutes} min · '
-                    '${_modeSegmentSummary(selectedLegs!)}',
+              : (route!.durationAvailable
+                    ? '${route!.estimatedMinutes} min · '
+                    : 'Duration unavailable · ') +
+                    _modeSegmentSummary(selectedLegs!),
           style: const TextStyle(fontSize: 13, color: Color(0xFF887775)),
         ),
         trailing: route == null || passengerFare == null

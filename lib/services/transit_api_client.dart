@@ -27,7 +27,6 @@ class TransitStop {
     ),
   );
 }
-
 class TransitRoute {
   const TransitRoute({
     required this.id,
@@ -108,6 +107,118 @@ class TransitItinerary {
   }
 }
 
+class TransitApiRoute {
+  const TransitApiRoute({
+    required this.id,
+    required this.title,
+    required this.transfers,
+    required this.estimatedMinutes,
+    required this.walkingDistanceMeters,
+    required this.totalFare,
+    required this.faresByPassenger,
+    required this.rides,
+  });
+
+  final String id;
+  final String title;
+  final int transfers;
+  final int? estimatedMinutes;
+  final int walkingDistanceMeters;
+  final double? totalFare;
+  final Map<String, double> faresByPassenger;
+  final List<TransitRide> rides;
+
+  factory TransitApiRoute.fromJson(Map<String, dynamic> json) {
+    final ridesValue = json['legs'];
+    if (ridesValue is! List) {
+      throw const FormatException('Route response has no legs list.');
+    }
+    final faresValue = json['fares_by_passenger'];
+    if (faresValue is! Map) {
+      throw const FormatException('Route response has no fare map.');
+    }
+    final fares = <String, double>{};
+    for (final entry in faresValue.entries) {
+      if (entry.key is String &&
+          entry.value is num &&
+          (entry.value as num).isFinite) {
+        fares[entry.key as String] = (entry.value as num).toDouble();
+      }
+    }
+    final estimatedValue = json['estimated_minutes'];
+    if (estimatedValue != null &&
+        (estimatedValue is! int || estimatedValue < 0)) {
+      throw const FormatException(
+        'Route response has an invalid estimated_minutes value.',
+      );
+    }
+    final walkingValue = json['walking_distance_meters'];
+    if (walkingValue is! int || walkingValue < 0) {
+      throw const FormatException(
+        'Route response has an invalid walking_distance_meters value.',
+      );
+    }
+    final totalValue = json['total_fare'];
+    if (totalValue != null &&
+        (totalValue is! num || !totalValue.isFinite)) {
+      throw const FormatException('Route response has an invalid fare.');
+    }
+    return TransitApiRoute(
+      id: _stringField(json, 'id'),
+      title: _stringField(json, 'title'),
+      transfers: _intField(json, 'transfers'),
+      estimatedMinutes: estimatedValue as int?,
+      walkingDistanceMeters: walkingValue,
+      totalFare: totalValue == null ? null : (totalValue as num).toDouble(),
+      faresByPassenger: Map.unmodifiable(fares),
+      rides: List.unmodifiable(
+        ridesValue.map(
+          (ride) => TransitRide.fromJson(_objectValue(ride, 'ride')),
+        ),
+      ),
+    );
+  }
+}
+
+class TransitApiPlan {
+  const TransitApiPlan({
+    required this.routes,
+    required this.originStop,
+    required this.destinationStop,
+    required this.dataSource,
+    required this.feedVintage,
+    required this.disclaimer,
+  });
+
+  final List<TransitApiRoute> routes;
+  final TransitStop originStop;
+  final TransitStop destinationStop;
+  final String dataSource;
+  final String feedVintage;
+  final String disclaimer;
+
+  factory TransitApiPlan.fromJson(Map<String, dynamic> json) {
+    final routesValue = json['routes'];
+    if (routesValue is! List) {
+      throw const FormatException('Plan response has no routes list.');
+    }
+    return TransitApiPlan(
+      routes: List.unmodifiable(
+        routesValue.map(
+          (route) => TransitApiRoute.fromJson(_objectValue(route, 'route')),
+        ),
+      ),
+      originStop: TransitStop.fromJson(_objectField(json, 'origin_stop')),
+      destinationStop: TransitStop.fromJson(
+        _objectField(json, 'destination_stop'),
+      ),
+      dataSource: _stringField(json, 'data_source'),
+      feedVintage: _stringField(json, 'feed_vintage'),
+      disclaimer: _stringField(json, 'estimate_disclaimer'),
+    );
+  }
+}
+
 class TransitApiException implements Exception {
   const TransitApiException(this.message, {this.requestUri});
 
@@ -124,10 +235,15 @@ class TransitApiException implements Exception {
 class TransitPlanner {
   TransitPlanner({http.Client? client, Uri? baseUri})
     : _client = client ?? http.Client(),
-      _baseUri = baseUri ?? _defaultBaseUri();
+      _baseUri = baseUri ?? _defaultBaseUri(),
+      _baseUriOverride = baseUri;
 
   final http.Client _client;
   final Uri _baseUri;
+  bool get isConfigured =>
+      const String.fromEnvironment('QUICKROUTE_API_BASE_URL').isNotEmpty ||
+      _baseUriOverride != null;
+  final Uri? _baseUriOverride;
   static const _requestTimeout = Duration(seconds: 15);
 
   static Uri _defaultBaseUri() {
@@ -142,68 +258,11 @@ class TransitPlanner {
     return Uri.parse('http://127.0.0.1:8000');
   }
 
-  Future<List<TransitStop>> loadStops({
-    String query = '',
-    int pageSize = 50,
-  }) async {
-    if (query.length > 100) {
-      throw ArgumentError.value(
-        query,
-        'query',
-        'Must be at most 100 characters.',
-      );
-    }
-    if (pageSize < 1 || pageSize > 50) {
-      throw ArgumentError.value(
-        pageSize,
-        'pageSize',
-        'Must be between 1 and 50.',
-      );
-    }
-    final stops = <TransitStop>[];
-    final seenStopIds = <String>{};
-    var offset = 0;
-    while (true) {
-      final uri = _baseUri
-          .resolve('/api/v1/stops')
-          .replace(
-            queryParameters: {
-              'q': query,
-              'limit': '$pageSize',
-              'offset': '$offset',
-            },
-          );
-      final response = await _get(uri);
-      final decoded = _decodeJson(response.body);
-      if (decoded is! List) {
-        throw const TransitApiException(
-          'The transit API returned invalid stops.',
-        );
-      }
-      final page = decoded
-          .map((stop) => TransitStop.fromJson(_objectValue(stop, 'stop')))
-          .toList();
-      for (final stop in page) {
-        if (!seenStopIds.add(stop.id)) {
-          throw TransitApiException(
-            'The transit API repeated a stop across pages.',
-          );
-        }
-      }
-      stops.addAll(page);
-      if (page.length < pageSize) break;
-      offset += pageSize;
-    }
-    return List.unmodifiable(stops);
-  }
-
-  Future<List<TransitItinerary>> planRoute({
-    required String originStopId,
-    required String destinationStopId,
+  Future<TransitApiPlan> planRoute({
+    required LatLng origin,
+    required LatLng destination,
     int maxResults = 5,
   }) async {
-    _validateStopId(originStopId, 'originStopId');
-    _validateStopId(destinationStopId, 'destinationStopId');
     if (maxResults < 1 || maxResults > 10) {
       throw ArgumentError.value(
         maxResults,
@@ -211,41 +270,43 @@ class TransitPlanner {
         'Must be between 1 and 10.',
       );
     }
-    final response = await _post(_baseUri.resolve('/api/v1/routes/plan'), {
-      'origin_stop_id': originStopId,
-      'destination_stop_id': destinationStopId,
+    if (!origin.latitude.isFinite ||
+        !origin.longitude.isFinite ||
+        origin.latitude < -90 ||
+        origin.latitude > 90 ||
+        origin.longitude < -180 ||
+        origin.longitude > 180) {
+      throw ArgumentError.value(origin, 'origin', 'Invalid coordinates.');
+    }
+    if (!destination.latitude.isFinite ||
+        !destination.longitude.isFinite ||
+        destination.latitude < -90 ||
+        destination.latitude > 90 ||
+        destination.longitude < -180 ||
+        destination.longitude > 180) {
+      throw ArgumentError.value(destination, 'destination', 'Invalid coordinates.');
+    }
+    final response = await _post(_baseUri.resolve('/plan'), {
+      'origin': {
+        'latitude': origin.latitude,
+        'longitude': origin.longitude,
+      },
+      'destination': {
+        'latitude': destination.latitude,
+        'longitude': destination.longitude,
+      },
       'max_results': maxResults,
     });
     final decoded = _decodeJson(response.body);
-    if (decoded is! List) {
+    if (decoded is! Map<String, dynamic>) {
       throw const TransitApiException(
-        'The transit API returned invalid routes.',
+        'The transit API returned invalid plan data.',
       );
     }
-    return List.unmodifiable(
-      decoded.map(
-        (itinerary) =>
-            TransitItinerary.fromJson(_objectValue(itinerary, 'itinerary')),
-      ),
-    );
-  }
-
-  Future<http.Response> _get(Uri uri) async {
-    _ensureTransportIsAllowed();
     try {
-      final response = await _client.get(uri).timeout(_requestTimeout);
-      _ensureSuccess(response, uri);
-      return response;
-    } on TimeoutException {
-      throw TransitApiException(
-        'The transit API request timed out.',
-        requestUri: uri,
-      );
-    } on http.ClientException {
-      throw TransitApiException(
-        'Could not connect to the transit service. Check your connection and try again.',
-        requestUri: uri,
-      );
+      return TransitApiPlan.fromJson(decoded);
+    } on FormatException catch (error) {
+      throw TransitApiException(error.message);
     }
   }
 
@@ -289,9 +350,8 @@ class TransitPlanner {
   void _ensureSuccess(http.Response response, Uri uri) {
     if (response.statusCode >= 200 && response.statusCode < 300) return;
     final message = switch (response.statusCode) {
-      404 =>
-        'A selected stop was not found. Refresh the stop list and try again.',
-      400 || 422 => 'The trip request is invalid. Check the selected stops.',
+      404 => 'The transit API endpoint was not found.',
+      400 || 422 => 'The trip request is invalid. Check the selected places.',
       >= 500 =>
         'The transit service encountered an error. Please try again later.',
       _ => 'The transit request failed. Please try again.',
@@ -349,14 +409,4 @@ int _intField(Map<String, dynamic> json, String field) {
   final value = json[field];
   if (value is int) return value;
   throw FormatException('Transit API returned an invalid "$field" value.');
-}
-
-void _validateStopId(String value, String field) {
-  if (value.trim().isEmpty || value.length > 100) {
-    throw ArgumentError.value(
-      value,
-      field,
-      'Must contain 1 to 100 characters.',
-    );
-  }
 }

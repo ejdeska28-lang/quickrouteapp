@@ -75,7 +75,9 @@ class _RouteResultsScreenState extends State<RouteResultsScreen> {
                                 ),
                               ),
                               Text(
-                                '${state.routes[i].estimatedMinutes} min',
+                                state.routes[i].durationAvailable
+                                    ? '${state.routes[i].estimatedMinutes} min'
+                                    : 'Duration unavailable',
                                 style: const TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w900,
@@ -610,13 +612,14 @@ class _JourneyLegCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               isWalk
-                  ? '${leg.walkingDistance ?? route.walkingDistance} m • ${leg.estimatedMinutes} min'
+                  ? '${leg.walkingDistance ?? route.walkingDistance} m${leg.durationAvailable ? ' • ${leg.estimatedMinutes} min' : ''}'
                   : 'Board at ${leg.origin} • Drop off at ${leg.destination} • ${leg.stops ?? 0} stops',
             ),
             const SizedBox(height: 4),
             Text(
-              '${leg.estimatedMinutes} min • '
-              '${leg.fare == 0 ? 'Walking' : '₱${leg.fare.toStringAsFixed(2)} fare'}',
+              leg.durationAvailable
+                  ? '${leg.estimatedMinutes} min • ${leg.fare == 0 ? 'Walking' : '₱${leg.fare.toStringAsFixed(2)} fare'}'
+                  : 'Duration unavailable • Ride fare shown in route comparison',
               style: const TextStyle(
                 color: Color(0xFF52785D),
                 fontWeight: FontWeight.w800,
@@ -1145,7 +1148,7 @@ class _TripHistoryTab extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                '${item.route.summary} · ${item.route.estimatedMinutes} min · '
+                '${item.route.summary}${item.route.durationAvailable ? ' · ${item.route.estimatedMinutes} min' : ' · Duration unavailable'} · '
                 '${item.completed ? 'Completed' : 'In progress'}',
               ),
               trailing: Text(

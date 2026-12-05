@@ -3,153 +3,184 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:quickroute/services/transit_api_client.dart';
 
 void main() {
-  test('loads all stops across bounded API pages', () async {
-    final requests = <Uri>[];
+  test('posts coordinates and parses the backend plan response', () async {
+    var postedBody = <String, Object>{};
     final client = TransitPlanner(
       client: MockClient((request) async {
-        requests.add(request.url);
-        final offset = int.parse(request.url.queryParameters['offset']!);
-        final stops = offset == 0
-            ? [_stop('A', 'Origin'), _stop('B', 'Destination')]
-            : <Map<String, Object>>[];
-        return http.Response(jsonEncode(stops), 200);
-      }),
-      baseUri: Uri.parse('http://localhost:8000'),
-    );
-    addTearDown(client.close);
-
-    final stops = await client.loadStops(pageSize: 2);
-
-    expect(stops.map((stop) => stop.id), ['A', 'B']);
-    expect(requests, hasLength(2));
-    expect(requests.last.queryParameters['offset'], '2');
-  });
-
-  test('rejects invalid coordinates from the API', () async {
-    final client = TransitPlanner(
-      client: MockClient(
-        (_) async => http.Response(
-          jsonEncode([_stop('A', 'Invalid', latitude: 91)]),
+        expect(request.url.path, '/plan');
+        postedBody = Map<String, Object>.from(
+          jsonDecode(request.body) as Map,
+        );
+        return http.Response(
+          jsonEncode({
+            'routes': [
+              {
+                'id': 'gtfs-1',
+                'title': 'lrt1 LRT 1',
+                'transfers': 0,
+                'estimated_minutes': null,
+                'walking_distance_meters': 0,
+                'total_fare': 19.0,
+                'fares_by_passenger': {
+                  'regular': 19.0,
+                  'student': 9.5,
+                  'senior': 9.5,
+                  'pwd': 9.5,
+                },
+                'legs': [
+                  {
+                    'route_id': 'R1',
+                    'route_name': 'LRT 1',
+                    'route_long_name': 'Baclaran - Roosevelt',
+                    'mode': 'lrt1',
+                    'boarding_stop': _stop('A', 'Vito Cruz'),
+                    'alighting_stop': _stop('B', 'Pedro Gil'),
+                    'stop_count': 2,
+                  },
+                ],
+              },
+            ],
+            'origin_stop': _stop('A', 'Vito Cruz'),
+            'destination_stop': _stop('B', 'Pedro Gil'),
+            'data_source': 'Sakay.ph / DOTC GTFS',
+            'feed_vintage': '2013-2015',
+            'estimate_disclaimer': 'Transit schedules and fares are estimates.',
+          }),
           200,
-        ),
-      ),
-      baseUri: Uri.parse('http://localhost:8000'),
+        );
+      }),
+      baseUri: Uri.parse('https://api.example.com'),
     );
     addTearDown(client.close);
 
-    await expectLater(client.loadStops(), throwsA(isA<FormatException>()));
+    final plan = await client.planRoute(
+      origin: const LatLng(14.5636, 120.995),
+      destination: const LatLng(14.5763, 120.988),
+    );
+
+    expect(postedBody['origin'], {
+      'latitude': 14.5636,
+      'longitude': 120.995,
+    });
+    expect(postedBody['destination'], {
+      'latitude': 14.5763,
+      'longitude': 120.988,
+    });
+    expect(plan.feedVintage, '2013-2015');
+    expect(plan.routes.single.estimatedMinutes, isNull);
+    expect(plan.routes.single.rides.single.route.mode, TransitMode.lrt1);
   });
 
-  test('validates search and route inputs before making requests', () async {
+  test('rejects invalid route coordinates before making a request', () async {
     var requestCount = 0;
     final client = TransitPlanner(
       client: MockClient((_) async {
         requestCount++;
-        return http.Response('[]', 200);
+        return http.Response('{}', 200);
       }),
-      baseUri: Uri.parse('http://localhost:8000'),
+      baseUri: Uri.parse('https://api.example.com'),
     );
     addTearDown(client.close);
 
-    await expectLater(client.loadStops(query: 'x' * 101), throwsArgumentError);
-    await expectLater(
-      client.planRoute(originStopId: ' ', destinationStopId: 'B'),
-      throwsArgumentError,
-    );
     await expectLater(
       client.planRoute(
-        originStopId: 'A',
-        destinationStopId: 'B',
-        maxResults: 11,
+        origin: const LatLng(91, 120),
+        destination: const LatLng(14.57, 120.98),
       ),
       throwsArgumentError,
     );
     expect(requestCount, 0);
   });
 
-  test('parses route results and reports backend errors', () async {
-    final client = TransitPlanner(
-      client: MockClient((request) async {
-        if (request.method == 'GET') {
-          return http.Response(jsonEncode([_stop('A', 'Origin')]), 200);
-        }
-        return http.Response(
-          jsonEncode([
-            {
-              'transfers': 0,
-              'rides': [
-                {
-                  'route_id': 'R1',
-                  'route_name': 'LRT 1',
-                  'route_long_name': 'North-South',
-                  'mode': 'lrt1',
-                  'boarding_stop': _stop('A', 'Origin'),
-                  'alighting_stop': _stop('B', 'Destination'),
-                  'stop_count': 11,
-                },
-              ],
-            },
-          ]),
-          200,
-        );
-      }),
-      baseUri: Uri.parse('http://localhost:8000'),
-    );
-    addTearDown(client.close);
-
-    final itinerary = (await client.planRoute(
-      originStopId: 'A',
-      destinationStopId: 'B',
-    )).single;
-
-    expect(itinerary.transfers, 0);
-    expect(itinerary.rides.single.route.mode, TransitMode.lrt1);
-    expect(itinerary.rides.single.alightingStop.name, 'Destination');
-
+  test('maps backend errors and network failures to safe messages', () async {
     final failingClient = TransitPlanner(
       client: MockClient(
         (_) async => http.Response(
-          jsonEncode({'detail': 'internal secret detail'}),
-          404,
+          jsonEncode({'error': {'code': 'invalid_request'}}),
+          422,
         ),
       ),
-      baseUri: Uri.parse('http://localhost:8000'),
+      baseUri: Uri.parse('https://api.example.com'),
     );
     addTearDown(failingClient.close);
 
     await expectLater(
-      failingClient.loadStops(),
+      failingClient.planRoute(
+        origin: const LatLng(14.58, 120.98),
+        destination: const LatLng(14.60, 121),
+      ),
       throwsA(
         isA<TransitApiException>().having(
           (error) => error.message,
           'message',
-          'A selected stop was not found. Refresh the stop list and try again.',
+          'The trip request is invalid. Check the selected places.',
+        ),
+      ),
+    );
+
+    final networkClient = TransitPlanner(
+      client: MockClient(
+        (_) async => throw http.ClientException('internal detail'),
+      ),
+      baseUri: Uri.parse('https://api.example.com'),
+    );
+    addTearDown(networkClient.close);
+
+    await expectLater(
+      networkClient.planRoute(
+        origin: const LatLng(14.58, 120.98),
+        destination: const LatLng(14.60, 121),
+      ),
+      throwsA(
+        isA<TransitApiException>().having(
+          (error) => error.message,
+          'message',
+          'Could not connect to the transit service. Check that the backend is running and CORS allows this web app.',
         ),
       ),
     );
   });
 
-  test('maps network failures to a safe client message', () async {
+  test('rejects invalid response fares and modes', () async {
     final client = TransitPlanner(
       client: MockClient(
-        (_) async => throw http.ClientException('internal secret detail'),
+        (_) async => http.Response(
+          jsonEncode({
+            'routes': [
+              {
+                'id': 'bad',
+                'title': 'Bad',
+                'transfers': 0,
+                'estimated_minutes': null,
+                'walking_distance_meters': 0,
+                'total_fare': 'unknown',
+                'fares_by_passenger': <String, Object>{},
+                'legs': <Object>[],
+              },
+            ],
+            'origin_stop': _stop('A', 'Origin'),
+            'destination_stop': _stop('B', 'Destination'),
+            'data_source': 'Sakay',
+            'feed_vintage': '2013-2015',
+            'estimate_disclaimer': 'Estimate',
+          }),
+          200,
+        ),
       ),
-      baseUri: Uri.parse('http://localhost:8000'),
+      baseUri: Uri.parse('https://api.example.com'),
     );
     addTearDown(client.close);
 
     await expectLater(
-      client.loadStops(),
-      throwsA(
-        isA<TransitApiException>().having(
-          (error) => error.message,
-          'message',
-          'Could not connect to the transit service. Check your connection and try again.',
-        ),
+      client.planRoute(
+        origin: const LatLng(14.58, 120.98),
+        destination: const LatLng(14.60, 121),
       ),
+      throwsA(isA<TransitApiException>()),
     );
   });
 }
@@ -159,4 +190,9 @@ Map<String, Object> _stop(
   String name, {
   double latitude = 14.58,
   double longitude = 120.98,
-}) => {'id': id, 'name': name, 'latitude': latitude, 'longitude': longitude};
+}) => {
+  'id': id,
+  'name': name,
+  'latitude': latitude,
+  'longitude': longitude,
+};

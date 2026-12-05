@@ -10,6 +10,7 @@ import '../data/place_repository.dart';
 import '../data/mock_routes.dart' hide DemoRoute, TransportLeg;
 import '../data/local_gtfs_planner.dart';
 import '../services/osrm_routing_service.dart';
+import '../services/transit_api_client.dart';
 
 typedef DemoRoute = RouteOption;
 typedef TransportLeg = Segment;
@@ -48,8 +49,10 @@ class QuickRouteState extends ChangeNotifier {
   QuickRouteState({
     RouteGeometryService? routeGeometryService,
     Future<LocalGtfsPlanner> Function()? gtfsLoader,
+    TransitPlanner? transitPlanner,
   }) : _routeGeometryService = routeGeometryService ?? OsrmRoutingService(),
-       _gtfsLoader = gtfsLoader ?? LocalGtfsPlanner.loadFromAssets {
+       _gtfsLoader = gtfsLoader ?? LocalGtfsPlanner.loadFromAssets,
+       _transitPlanner = transitPlanner ?? TransitPlanner() {
     _updateRoutes();
     _load();
     _transitDataReady = _loadTransitData();
@@ -57,6 +60,11 @@ class QuickRouteState extends ChangeNotifier {
 
   final RouteGeometryService _routeGeometryService;
   final Future<LocalGtfsPlanner> Function() _gtfsLoader;
+  final TransitPlanner _transitPlanner;
+  int _apiRoutesRequestId = 0;
+  bool _isApiRouteLoading = false;
+  String? _apiRouteNotice;
+  String _routeSource = 'Local GTFS';
   LocalGtfsPlanner? _gtfsPlanner;
   Future<void> _transitDataReady = Future<void>.value();
   bool _isTransitDataLoading = true;
@@ -150,6 +158,9 @@ class QuickRouteState extends ChangeNotifier {
   String? get routeGeometryNotice => _routeGeometryNotice;
   bool get isTransitDataLoading => _isTransitDataLoading;
   String? get transitDataError => _transitDataError;
+  bool get isApiRouteLoading => _isApiRouteLoading;
+  String? get apiRouteNotice => _apiRouteNotice;
+  String get routeSource => _routeSource;
   Future<void> get transitDataReady => _transitDataReady;
   bool get showRouteDetails => _showRouteDetails;
   int get navigationStepIndex => _navigationStepIndex;
@@ -531,6 +542,7 @@ class QuickRouteState extends ChangeNotifier {
       _modeRoutes = const [];
       _selectedRoute = _emptyRoute;
       notifyListeners();
+      _tryLoadApiRoutes(origin, destination);
       return;
     }
     final candidates = planner.plan(
@@ -573,7 +585,136 @@ class QuickRouteState extends ChangeNotifier {
     _selectedLegIndex = null;
     notifyListeners();
     _loadSelectedRouteGeometry();
+    _tryLoadApiRoutes(origin, destination);
   }
+
+  Future<void> _tryLoadApiRoutes(Place origin, Place destination) async {
+    if (!_transitPlanner.isConfigured) return;
+    final requestId = ++_apiRoutesRequestId;
+    _isApiRouteLoading = true;
+    _apiRouteNotice = null;
+    notifyListeners();
+    try {
+      final plan = await _transitPlanner.planRoute(
+        origin: origin.location,
+        destination: destination.location,
+      );
+      if (_isDisposed || requestId != _apiRoutesRequestId) return;
+      final apiRoutes = <DemoRoute>[
+        for (var index = 0; index < plan.routes.length; index++)
+          _mapApiRoute(plan, plan.routes[index], origin, destination, index),
+      ];
+      if (apiRoutes.isEmpty) {
+        _isApiRouteLoading = false;
+        _apiRouteNotice =
+            'The transit API returned no routes. Showing the local GTFS fallback.';
+        _routeSource = 'Local GTFS fallback';
+        notifyListeners();
+        return;
+      }
+      _routes = apiRoutes;
+      _modeRoutes = apiRoutes;
+      _selectedRoute = apiRoutes.first;
+      _routeSource = 'Backend API';
+      _isApiRouteLoading = false;
+      _apiRouteNotice = null;
+      _selectedLegIndex = null;
+      notifyListeners();
+      _loadSelectedRouteGeometry();
+    } on TransitApiException catch (error) {
+      if (_isDisposed || requestId != _apiRoutesRequestId) return;
+      _isApiRouteLoading = false;
+      _apiRouteNotice =
+          'Backend unavailable. Showing local GTFS fallback. ${error.message}';
+      _routeSource = 'Local GTFS fallback';
+      notifyListeners();
+    } on FormatException catch (error) {
+      if (_isDisposed || requestId != _apiRoutesRequestId) return;
+      _isApiRouteLoading = false;
+      _apiRouteNotice =
+          'Invalid backend route data. Showing local GTFS fallback. ${error.message}';
+      _routeSource = 'Local GTFS fallback';
+      notifyListeners();
+    }
+  }
+
+  DemoRoute _mapApiRoute(
+    TransitApiPlan plan,
+    TransitApiRoute apiRoute,
+    Place origin,
+    Place destination,
+    int index,
+  ) {
+    final fares = <String, double>{};
+    for (final entry in apiRoute.faresByPassenger.entries) {
+      switch (entry.key) {
+        case 'regular':
+          fares['Regular'] = entry.value;
+        case 'student':
+          fares['Student'] = entry.value;
+        case 'senior':
+          fares['Senior'] = entry.value;
+        case 'pwd':
+          fares['PWD'] = entry.value;
+      }
+    }
+    if (!fares.containsKey('Regular') && apiRoute.totalFare != null) {
+      fares['Regular'] = apiRoute.totalFare!;
+    }
+    final legs = <Segment>[
+      for (final ride in apiRoute.rides)
+        Segment(
+          transportMode: ride.route.modeLabel,
+          origin: ride.boardingStop.name,
+          destination: ride.alightingStop.name,
+          direction: ride.route.longName.isEmpty
+              ? ride.route.shortName
+              : ride.route.longName,
+          estimatedMinutes: 0,
+          fare: apiRoute.totalFare ?? 0,
+          originPlace: _placeFromTransitStop(ride.boardingStop),
+          destinationPlace: _placeFromTransitStop(ride.alightingStop),
+          stops: ride.stopCount,
+          geometry: [
+            ride.boardingStop.location,
+            ride.alightingStop.location,
+          ],
+          routeName: ride.route.shortName,
+          startName: ride.boardingStop.name,
+          endName: ride.alightingStop.name,
+          durationAvailable: false,
+        ),
+    ];
+    final source = '${plan.dataSource} • ${plan.feedVintage}';
+    return RouteOption(
+      id: apiRoute.id,
+      label: 'Backend API',
+      title: apiRoute.title,
+      legs: List.unmodifiable(legs),
+      estimatedMinutes: apiRoute.estimatedMinutes ?? 0,
+      totalFare: apiRoute.totalFare ?? 0,
+      transfers: apiRoute.transfers,
+      walkingDistance: apiRoute.walkingDistanceMeters,
+      isRecommended: index == 0,
+      tags: const {'Backend API', 'Estimate'},
+      originPlace: origin,
+      destinationPlace: destination,
+      geometry: [
+        for (final leg in legs) ...leg.path,
+      ],
+      faresByPassengerType: fares,
+      dataSource: '$source • ${plan.disclaimer}',
+      durationAvailable: apiRoute.estimatedMinutes != null,
+    );
+  }
+
+  Place _placeFromTransitStop(TransitStop stop) => Place(
+    id: stop.id,
+    name: stop.name,
+    area: 'Manila',
+    type: PlaceType.stop,
+    location: stop.location,
+  );
 
   Future<void> _loadTransitData() async {
     try {
@@ -660,6 +801,8 @@ class QuickRouteState extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
     _routeGeometryRequestId++;
+    _apiRoutesRequestId++;
+    _transitPlanner.close();
     super.dispose();
   }
 

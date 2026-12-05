@@ -846,7 +846,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
         ? 'Walk to ${step.destination}'
         : 'Take ${step.transportMode} from ${step.origin}';
     final detail = step.transportMode == 'Walk'
-        ? '${step.walkingDistance ?? 0} m · ${step.estimatedMinutes} min'
+        ? '${step.walkingDistance ?? 0} m${step.durationAvailable ? ' · ${step.estimatedMinutes} min' : ''}'
         : '${step.direction} · ${step.stops ?? 1} stops';
     return Material(
       color: const Color(0xFF701C2B),
