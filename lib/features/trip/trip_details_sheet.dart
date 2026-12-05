@@ -287,6 +287,15 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
             source,
             style: const TextStyle(color: Color(0xFF887775), fontSize: 11),
           ),
+        if (state.selectedRoute.segments.any(
+          (segment) =>
+              segment.transportMode != 'Walk' &&
+              segment.geometryIsApproximate,
+        ))
+          const Text(
+            'Dashed transit lines are approximate; this GTFS route has no usable shape data.',
+            style: TextStyle(color: Color(0xFF887775), fontSize: 11),
+          ),
       ],
     ),
   );

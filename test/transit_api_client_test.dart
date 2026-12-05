@@ -20,7 +20,7 @@ void main() {
                 'id': 'gtfs-1',
                 'title': 'lrt1 LRT 1',
                 'transfers': 0,
-                'estimated_minutes': null,
+                'estimated_minutes': 25,
                 'walking_distance_meters': 0,
                 'total_fare': 19.0,
                 'fares_by_passenger': {
@@ -38,6 +38,8 @@ void main() {
                     'boarding_stop': _stop('A', 'Vito Cruz'),
                     'alighting_stop': _stop('B', 'Pedro Gil'),
                     'stop_count': 2,
+                    'estimated_minutes': 20,
+                    'wait_minutes': 5,
                     'fare_quote': {
                       'fares_by_passenger': {
                         'regular': 19.0,
@@ -69,6 +71,7 @@ void main() {
     final plan = await client.planRoute(
       origin: const LatLng(14.5636, 120.995),
       destination: const LatLng(14.5763, 120.988),
+      departureTime: DateTime(2026, 2, 2, 7),
     );
 
     expect(postedBody['origin'], {'latitude': 14.5636, 'longitude': 120.995});
@@ -76,9 +79,12 @@ void main() {
       'latitude': 14.5763,
       'longitude': 120.988,
     });
+    expect(postedBody['departure_time'], '2026-02-02T07:00:00.000');
     expect(plan.feedVintage, '2013-2015');
-    expect(plan.routes.single.estimatedMinutes, isNull);
+    expect(plan.routes.single.estimatedMinutes, 25);
     expect(plan.routes.single.rides.single.route.mode, TransitMode.lrt1);
+    expect(plan.routes.single.rides.single.estimatedMinutes, 20);
+    expect(plan.routes.single.rides.single.waitMinutes, 5);
     expect(
       plan.routes.single.rides.single.fareQuote?.faresByPassenger['regular'],
       19,

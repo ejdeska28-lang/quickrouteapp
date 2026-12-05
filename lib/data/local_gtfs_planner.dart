@@ -32,6 +32,10 @@ class LocalGtfsPlanner {
     'trips': 'docs/data/gtfs/trips.txt',
     'stopTimes': 'docs/data/gtfs/stop_times.txt',
     'frequencies': 'docs/data/gtfs/frequencies.txt',
+    'shapes': 'docs/data/gtfs/shapes.txt',
+    'calendar': 'docs/data/gtfs/calendar.txt',
+    'agency': 'docs/data/gtfs/agency.txt',
+    'feedInfo': 'docs/data/gtfs/feed_info.txt',
     'routeModes': 'docs/data/reference/route_modes.csv',
     'fares': 'docs/data/reference/fare_config.json',
   };
@@ -89,6 +93,10 @@ class LocalGtfsPlanner {
     required String trips,
     required String stopTimes,
     required String frequencies,
+    String shapes = '',
+    String calendar = '',
+    String agency = '',
+    String feedInfo = '',
     required String routeModes,
     required String fareConfig,
   }) {
@@ -135,7 +143,52 @@ class LocalGtfsPlanner {
       );
     }
 
+    final shapeRowsById = <String, List<(int, LatLng)>>{};
+    if (shapes.trim().isNotEmpty) {
+      for (final row in _csvRecords(shapes, 'shapes.txt')) {
+        final shapeId = _required(row, 'shape_id', 'shapes.txt');
+        final sequence = _integer(row, 'shape_pt_sequence', 'shapes.txt');
+        final latitude = _decimal(row, 'shape_pt_lat', 'shapes.txt');
+        final longitude = _decimal(row, 'shape_pt_lon', 'shapes.txt');
+        if (latitude < -90 ||
+            latitude > 90 ||
+            longitude < -180 ||
+            longitude > 180) {
+          throw const FormatException(
+            'GTFS shape coordinates are out of range.',
+          );
+        }
+        shapeRowsById.putIfAbsent(shapeId, () => []).add((
+          sequence,
+          LatLng(latitude, longitude),
+        ));
+      }
+    }
+    final shapePointsById = {
+      for (final entry in shapeRowsById.entries)
+        entry.key: [
+          for (final point
+              in (entry.value..sort((a, b) => a.$1.compareTo(b.$1))))
+            point.$2,
+        ],
+    };
+
+    final serviceCalendars = <String, _ServiceCalendar>{};
+    if (calendar.trim().isNotEmpty) {
+      for (final row in _csvRecords(calendar, 'calendar.txt')) {
+        final serviceId = _required(row, 'service_id', 'calendar.txt');
+        if (serviceCalendars.containsKey(serviceId)) {
+          throw FormatException(
+            'calendar.txt has duplicate service_id "$serviceId".',
+          );
+        }
+        serviceCalendars[serviceId] = _ServiceCalendar.fromRow(row);
+      }
+    }
+
     final routeByTrip = <String, _GtfsRoute>{};
+    final shapeByTrip = <String, String>{};
+    final serviceByTrip = <String, String>{};
     for (final row in _csvRecords(trips, 'trips.txt')) {
       final tripId = _required(row, 'trip_id', 'trips.txt');
       final routeId = _required(row, 'route_id', 'trips.txt');
@@ -144,6 +197,20 @@ class LocalGtfsPlanner {
         throw FormatException('GTFS trip "$tripId" has an invalid route.');
       }
       routeByTrip[tripId] = route;
+      final shapeId = row['shape_id']?.trim();
+      if (shapeId != null && shapeId.isNotEmpty) {
+        shapeByTrip[tripId] = shapeId;
+      }
+      final serviceId = row['service_id']?.trim();
+      if (serviceId != null && serviceId.isNotEmpty) {
+        if (serviceCalendars.isNotEmpty &&
+            !serviceCalendars.containsKey(serviceId)) {
+          throw FormatException(
+            'GTFS trip "$tripId" references unknown service "$serviceId".',
+          );
+        }
+        serviceByTrip[tripId] = serviceId;
+      }
     }
 
     final stopTimesByTrip = <String, List<_GtfsStopTime>>{};
@@ -171,14 +238,30 @@ class LocalGtfsPlanner {
           );
     }
 
-    final headwaysByTrip = <String, List<int>>{};
+    final headwaysByTrip = <String, List<_GtfsFrequency>>{};
     for (final row in _csvRecords(frequencies, 'frequencies.txt')) {
       final tripId = _required(row, 'trip_id', 'frequencies.txt');
       final headway = _integer(row, 'headway_secs', 'frequencies.txt');
-      if (!routeByTrip.containsKey(tripId) || headway <= 0) {
+      final startTime = _serviceSeconds(
+        _required(row, 'start_time', 'frequencies.txt'),
+      );
+      final endTime = _serviceSeconds(
+        _required(row, 'end_time', 'frequencies.txt'),
+      );
+      if (!routeByTrip.containsKey(tripId) ||
+          headway <= 0 ||
+          startTime >= endTime) {
         throw FormatException('GTFS has an invalid frequency for "$tripId".');
       }
-      headwaysByTrip.putIfAbsent(tripId, () => []).add(headway);
+      headwaysByTrip
+          .putIfAbsent(tripId, () => [])
+          .add(
+            _GtfsFrequency(
+              startSeconds: startTime,
+              endSeconds: endTime,
+              headwaySeconds: headway,
+            ),
+          );
     }
 
     final patternsByKey = <String, _RoutePattern>{};
@@ -191,13 +274,20 @@ class LocalGtfsPlanner {
       final key = '${route.id}|${stopIds.join('|')}';
       final pattern = patternsByKey.putIfAbsent(
         key,
-        () => _RoutePattern(route: route, stopIds: List.unmodifiable(stopIds)),
+        () => _RoutePattern(
+          route: route,
+          stopIds: List.unmodifiable(stopIds),
+          shapePointsById: shapePointsById,
+          serviceCalendars: serviceCalendars,
+        ),
       );
       pattern.trips.add(
         _GtfsTripPattern(
           tripId: entry.key,
           times: List.unmodifiable(tripTimes),
-          headways: List.unmodifiable(headwaysByTrip[entry.key] ?? const []),
+          frequencies: List.unmodifiable(headwaysByTrip[entry.key] ?? const []),
+          shapeId: shapeByTrip[entry.key],
+          serviceId: serviceByTrip[entry.key],
         ),
       );
     }
@@ -269,8 +359,12 @@ class LocalGtfsPlanner {
         if (startEntry.stop.id == endEntry.stop.id) continue;
         for (final pattern
             in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
-          if (!allowedModes.contains(pattern.route.mode)) continue;
+          if (!allowedModes.contains(pattern.route.mode) ||
+              !pattern.isActiveOn(departureTime)) {
+            continue;
+          }
           for (final startIndex in pattern.indicesOf(startEntry.stop.id)) {
+            if (!pattern.hasServiceAt(departureTime, startIndex)) continue;
             for (final endIndex in pattern.indicesOf(endEntry.stop.id)) {
               if (endIndex <= startIndex) continue;
               addCandidate(
@@ -295,14 +389,30 @@ class LocalGtfsPlanner {
       for (final startEntry in starts) {
         for (final firstPattern
             in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
-          if (!allowedModes.contains(firstPattern.route.mode)) continue;
+          if (!allowedModes.contains(firstPattern.route.mode) ||
+              !firstPattern.isActiveOn(departureTime)) {
+            continue;
+          }
           for (final startIndex in firstPattern.indicesOf(startEntry.stop.id)) {
+            if (!firstPattern.hasServiceAt(departureTime, startIndex)) continue;
             for (
               var transferIndex = startIndex + 1;
               transferIndex < firstPattern.stopIds.length;
               transferIndex++
             ) {
               final transferId = firstPattern.stopIds[transferIndex];
+              final firstDuration = firstPattern.durationMinutes(
+                startIndex,
+                transferIndex,
+                departureTime,
+              );
+              final firstWait = firstPattern.waitingMinutesAt(
+                departureTime,
+                startIndex,
+              );
+              final transferTime = departureTime.add(
+                Duration(minutes: (firstDuration ?? 0) + (firstWait ?? 0)),
+              );
               for (final secondPattern
                   in _patternsByStop[transferId] ?? const <_RoutePattern>[]) {
                 transferSearchChecks++;
@@ -310,7 +420,8 @@ class LocalGtfsPlanner {
                   break transferSearch;
                 }
                 if (!allowedModes.contains(secondPattern.route.mode) ||
-                    secondPattern.route.id == firstPattern.route.id) {
+                    secondPattern.route.id == firstPattern.route.id ||
+                    !secondPattern.isActiveOn(transferTime)) {
                   continue;
                 }
                 for (final endEntry in ends) {
@@ -318,6 +429,12 @@ class LocalGtfsPlanner {
                   for (final secondStart in secondPattern.indicesOf(
                     transferId,
                   )) {
+                    if (!secondPattern.hasServiceAt(
+                      transferTime,
+                      secondStart,
+                    )) {
+                      continue;
+                    }
                     for (final destinationIndex in secondPattern.indicesOf(
                       endEntry.stop.id,
                     )) {
@@ -380,6 +497,8 @@ class LocalGtfsPlanner {
     final walkingMeters =
         itinerary.accessWalkMeters + itinerary.egressWalkMeters;
     var waitingMinutes = 0;
+    var ridingMinutes = 0;
+    var rideDepartureTime = departureTime;
     var headwayAvailable = true;
     final routeFares = <String, double>{
       for (final passenger in _passengerTypes) passenger: 0,
@@ -412,14 +531,22 @@ class LocalGtfsPlanner {
       final rideMinutes = pattern.durationMinutes(
         ride.boardingIndex,
         ride.alightingIndex,
+        rideDepartureTime,
       );
       if (rideMinutes == null) return null;
-      final headway = pattern.averageHeadwaySeconds;
-      if (headway == null) {
+      final wait = pattern.waitingMinutesAt(
+        rideDepartureTime,
+        ride.boardingIndex,
+      );
+      if (wait == null) {
         headwayAvailable = false;
       } else {
-        waitingMinutes += (headway / 120).ceil();
+        waitingMinutes += wait;
       }
+      ridingMinutes += rideMinutes;
+      rideDepartureTime = rideDepartureTime.add(
+        Duration(minutes: rideMinutes + (wait ?? 0)),
+      );
       final quote = _fareRules.quote(
         mode: pattern.route.mode,
         distanceKm: distanceKm,
@@ -436,6 +563,10 @@ class LocalGtfsPlanner {
       }
       final mode = pattern.route.mode;
       final shortName = pattern.route.shortName;
+      final shapeGeometry = pattern.geometryForInterval(
+        stops.first.location,
+        stops.last.location,
+      );
       final routeDescription = shortName.isEmpty
           ? pattern.route.longName
           : '$shortName · ${pattern.route.longName}';
@@ -451,7 +582,8 @@ class LocalGtfsPlanner {
           stops: stops.length - 1,
           originPlace: _place(stops.first, mode),
           destinationPlace: _place(stops.last, mode),
-          geometry: [for (final stop in stops) stop.location],
+          geometry: shapeGeometry ?? [for (final stop in stops) stop.location],
+          geometryIsApproximate: shapeGeometry == null,
           intermediateStops: [
             for (final stop in stops.skip(1).take(stops.length - 2))
               _place(stop, mode),
@@ -477,16 +609,6 @@ class LocalGtfsPlanner {
     if (segments.isEmpty) return null;
 
     final walkingMinutes = (walkingMeters / 75).ceil();
-    final ridingMinutes = itinerary.rides.fold<int>(
-      0,
-      (total, ride) =>
-          total +
-          (ride.pattern.durationMinutes(
-                ride.boardingIndex,
-                ride.alightingIndex,
-              ) ??
-              0),
-    );
     final tripMinutes = walkingMinutes + ridingMinutes + waitingMinutes;
     final signature = itinerary.rides
         .map(
@@ -630,6 +752,10 @@ LocalGtfsPlanner _parsePlannerAssets(Map<String, String> values) =>
       trips: values['trips']!,
       stopTimes: values['stopTimes']!,
       frequencies: values['frequencies']!,
+      shapes: values['shapes']!,
+      calendar: values['calendar']!,
+      agency: values['agency']!,
+      feedInfo: values['feedInfo']!,
       routeModes: values['routeModes']!,
       fareConfig: values['fares']!,
     );
@@ -678,41 +804,144 @@ class _GtfsTripPattern {
   const _GtfsTripPattern({
     required this.tripId,
     required this.times,
-    required this.headways,
+    required this.frequencies,
+    required this.shapeId,
+    required this.serviceId,
   });
 
   final String tripId;
   final List<_GtfsStopTime> times;
-  final List<int> headways;
+  final List<_GtfsFrequency> frequencies;
+  final String? shapeId;
+  final String? serviceId;
+}
+
+class _GtfsFrequency {
+  const _GtfsFrequency({
+    required this.startSeconds,
+    required this.endSeconds,
+    required this.headwaySeconds,
+  });
+
+  final int startSeconds;
+  final int endSeconds;
+  final int headwaySeconds;
+
+  bool includes(int seconds) => seconds >= startSeconds && seconds < endSeconds;
 }
 
 class _RoutePattern {
-  _RoutePattern({required this.route, required this.stopIds})
-    : _indicesByStop = _indexStopIds(stopIds);
+  _RoutePattern({
+    required this.route,
+    required this.stopIds,
+    required this.shapePointsById,
+    required this.serviceCalendars,
+  }) : _indicesByStop = _indexStopIds(stopIds);
 
   final _GtfsRoute route;
   final List<String> stopIds;
+  final Map<String, List<LatLng>> shapePointsById;
+  final Map<String, _ServiceCalendar> serviceCalendars;
   final List<_GtfsTripPattern> trips = [];
   final Map<String, List<int>> _indicesByStop;
-  final Map<(int, int), int> _durationCache = {};
+  final Map<int, List<_GtfsTripPattern>> _activeTripCache = {};
+  final Map<(int, int, int), int> _durationCache = {};
   final Map<(int, int), double> _distanceCache = {};
   static const _maximumCachedIntervals = 256;
-  late final double? averageHeadwaySeconds = _calculateAverageHeadwaySeconds();
 
   List<int> indicesOf(String stopId) => _indicesByStop[stopId] ?? const <int>[];
 
-  double? _calculateAverageHeadwaySeconds() {
-    final values = [for (final trip in trips) ...trip.headways];
-    if (values.isEmpty) return null;
-    return values.reduce((total, value) => total + value) / values.length;
+  List<_GtfsTripPattern> _activeTripsAt(DateTime departureTime) {
+    final dateKey =
+        departureTime.year * 10000 +
+        departureTime.month * 100 +
+        departureTime.day;
+    return _activeTripCache.putIfAbsent(
+      dateKey,
+      () => [
+        for (final trip in trips)
+          if (trip.serviceId == null ||
+              serviceCalendars.isEmpty ||
+              serviceCalendars[trip.serviceId]?.runsOn(departureTime) == true)
+            trip,
+      ],
+    );
   }
 
-  int? durationMinutes(int startIndex, int endIndex) {
-    final key = (startIndex, endIndex);
+  bool isActiveOn(DateTime departureTime) =>
+      _activeTripsAt(departureTime).isNotEmpty;
+
+  bool hasServiceAt(DateTime departureTime, int boardingIndex) {
+    final serviceSeconds =
+        departureTime.hour * 3600 +
+        departureTime.minute * 60 +
+        departureTime.second;
+    for (final trip in _activeTripsAt(departureTime)) {
+      if (trip.frequencies.isNotEmpty) {
+        if (trip.frequencies.any(
+          (frequency) => frequency.includes(serviceSeconds),
+        )) {
+          return true;
+        }
+        continue;
+      }
+      if (boardingIndex >= trip.times.length ||
+          trip.times[boardingIndex].departureSeconds >= serviceSeconds) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  List<LatLng>? geometryForInterval(LatLng boarding, LatLng alighting) {
+    for (final trip in trips) {
+      final shapeId = trip.shapeId;
+      final shape = shapeId == null ? null : shapePointsById[shapeId];
+      if (shape == null || shape.length < 2) continue;
+      return _sliceShape(shape, boarding, alighting);
+    }
+    return null;
+  }
+
+  int? waitingMinutesAt(DateTime departureTime, int boardingIndex) {
+    final serviceSeconds =
+        departureTime.hour * 3600 +
+        departureTime.minute * 60 +
+        departureTime.second;
+    final headways = [
+      for (final trip in _activeTripsAt(departureTime))
+        for (final frequency in trip.frequencies)
+          if (frequency.includes(serviceSeconds)) frequency.headwaySeconds,
+    ];
+    if (headways.isNotEmpty) {
+      return (headways.reduce((total, value) => total + value) /
+              headways.length /
+              120)
+          .ceil();
+    }
+    final departures = [
+      for (final trip in _activeTripsAt(departureTime))
+        if (boardingIndex < trip.times.length &&
+            trip.times[boardingIndex].departureSeconds >= serviceSeconds)
+          trip.times[boardingIndex].departureSeconds,
+    ];
+    if (departures.isEmpty) return null;
+    final nextDeparture = departures.reduce(
+      (earlier, later) => earlier < later ? earlier : later,
+    );
+    return ((nextDeparture - serviceSeconds) / 60).ceil();
+  }
+
+  int? durationMinutes(int startIndex, int endIndex, DateTime departureTime) {
+    final dateKey =
+        departureTime.year * 10000 +
+        departureTime.month * 100 +
+        departureTime.day;
+    final key = (startIndex, endIndex, dateKey);
     final cached = _durationCache[key];
     if (cached != null) return cached;
     final durations = <int>[];
-    for (final trip in trips) {
+    for (final trip in _activeTripsAt(departureTime)) {
       if (endIndex >= trip.times.length) continue;
       final seconds =
           trip.times[endIndex].arrivalSeconds -
@@ -764,12 +993,121 @@ class _RoutePattern {
   }
 }
 
+class _ServiceCalendar {
+  const _ServiceCalendar({
+    required this.weekdays,
+    required this.startDate,
+    required this.endDate,
+  });
+
+  final List<bool> weekdays;
+  final DateTime startDate;
+  final DateTime endDate;
+
+  bool runsOn(DateTime date) =>
+      !date.isBefore(startDate) &&
+      !date.isAfter(endDate) &&
+      weekdays[date.weekday - 1];
+
+  factory _ServiceCalendar.fromRow(Map<String, String> row) {
+    final weekdays = [
+      for (final day in const [
+        'monday',
+        'tuesday',
+        'wednesday',
+        'thursday',
+        'friday',
+        'saturday',
+        'sunday',
+      ])
+        switch (_required(row, day, 'calendar.txt')) {
+          '0' => false,
+          '1' => true,
+          _ => throw FormatException('calendar.txt has an invalid $day flag.'),
+        },
+    ];
+    final startDate = _calendarDate(
+      _required(row, 'start_date', 'calendar.txt'),
+    );
+    final endDate = _calendarDate(_required(row, 'end_date', 'calendar.txt'));
+    if (endDate.isBefore(startDate)) {
+      throw const FormatException('calendar.txt has an invalid date range.');
+    }
+    return _ServiceCalendar(
+      weekdays: List.unmodifiable(weekdays),
+      startDate: startDate,
+      endDate: endDate,
+    );
+  }
+}
+
+DateTime _calendarDate(String value) {
+  if (!RegExp(r'^\d{8}$').hasMatch(value)) {
+    throw const FormatException('calendar.txt has an invalid date.');
+  }
+  final year = int.parse(value.substring(0, 4));
+  final month = int.parse(value.substring(4, 6));
+  final day = int.parse(value.substring(6, 8));
+  final date = DateTime(year, month, day);
+  if (date.year != year || date.month != month || date.day != day) {
+    throw const FormatException('calendar.txt has an invalid date.');
+  }
+  return date;
+}
+
 class _RideSlice {
   const _RideSlice(this.pattern, this.boardingIndex, this.alightingIndex);
 
   final _RoutePattern pattern;
   final int boardingIndex;
   final int alightingIndex;
+}
+
+List<LatLng> _sliceShape(
+  List<LatLng> shape,
+  LatLng boarding,
+  LatLng alighting,
+) {
+  int closestIndex(LatLng target) {
+    var closest = 0;
+    var distance = double.infinity;
+    for (var index = 0; index < shape.length; index++) {
+      final candidate = const Distance().as(
+        LengthUnit.Meter,
+        target,
+        shape[index],
+      );
+      if (candidate < distance) {
+        closest = index;
+        distance = candidate;
+      }
+    }
+    return closest;
+  }
+
+  final boardingIndex = closestIndex(boarding);
+  final alightingIndex = closestIndex(alighting);
+  final first = math.min(boardingIndex, alightingIndex);
+  final last = math.max(boardingIndex, alightingIndex);
+  final points = shape.sublist(first, last + 1);
+  if (boardingIndex > alightingIndex) {
+    return _withShapeEndpoints(points.reversed.toList(), boarding, alighting);
+  }
+  return _withShapeEndpoints(points, boarding, alighting);
+}
+
+List<LatLng> _withShapeEndpoints(
+  List<LatLng> points,
+  LatLng boarding,
+  LatLng alighting,
+) {
+  if (const Distance().as(LengthUnit.Meter, boarding, points.first) > 5) {
+    points.insert(0, boarding);
+  }
+  if (const Distance().as(LengthUnit.Meter, alighting, points.last) > 5) {
+    points.add(alighting);
+  }
+  return points.length > 1 ? points : [boarding, alighting];
 }
 
 class _Itinerary {

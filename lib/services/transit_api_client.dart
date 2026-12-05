@@ -55,14 +55,22 @@ class TransitRide {
     required this.boardingStop,
     required this.alightingStop,
     required this.stopCount,
+    this.estimatedMinutes,
+    this.waitMinutes,
     this.fareQuote,
+    this.geometry,
+    this.geometryIsApproximate = true,
   });
 
   final TransitRoute route;
   final TransitStop boardingStop;
   final TransitStop alightingStop;
   final int stopCount;
+  final int? estimatedMinutes;
+  final int? waitMinutes;
   final TransitApiFareQuote? fareQuote;
+  final List<LatLng>? geometry;
+  final bool geometryIsApproximate;
 
   factory TransitRide.fromJson(Map<String, dynamic> json) {
     final mode = switch (_stringField(json, 'mode')) {
@@ -84,11 +92,33 @@ class TransitRide {
       boardingStop: TransitStop.fromJson(_objectField(json, 'boarding_stop')),
       alightingStop: TransitStop.fromJson(_objectField(json, 'alighting_stop')),
       stopCount: _intField(json, 'stop_count'),
+      estimatedMinutes: _optionalIntField(json, 'estimated_minutes'),
+      waitMinutes: _optionalIntField(json, 'wait_minutes'),
       fareQuote: json['fare_quote'] == null
           ? null
           : TransitApiFareQuote.fromJson(_objectField(json, 'fare_quote')),
+      geometry: json['geometry'] == null
+          ? null
+          : _geometryField(json['geometry']),
+      geometryIsApproximate:
+          _optionalStringField(json, 'geometry_source') != 'gtfs_shape',
     );
   }
+}
+
+List<LatLng> _geometryField(Object? value) {
+  if (value is! List || value.length < 2) {
+    throw const FormatException('Transit API returned invalid ride geometry.');
+  }
+  return List.unmodifiable(
+    value.map((point) {
+      final object = _objectValue(point, 'geometry point');
+      return LatLng(
+        _coordinateField(object, 'latitude', -90, 90),
+        _coordinateField(object, 'longitude', -180, 180),
+      );
+    }),
+  );
 }
 
 class TransitApiFareQuote {
@@ -311,6 +341,7 @@ class TransitPlanner {
   Future<TransitApiPlan> planRoute({
     required LatLng origin,
     required LatLng destination,
+    DateTime? departureTime,
     int maxResults = 5,
   }) async {
     if (maxResults < 1 || maxResults > 10) {
@@ -347,6 +378,7 @@ class TransitPlanner {
         'longitude': destination.longitude,
       },
       'max_results': maxResults,
+      'departure_time': (departureTime ?? DateTime.now()).toIso8601String(),
     });
     final decoded = _decodeJson(response.body);
     if (decoded is! Map<String, dynamic>) {
@@ -482,5 +514,12 @@ double _coordinateField(
 int _intField(Map<String, dynamic> json, String field) {
   final value = json[field];
   if (value is int) return value;
+  throw FormatException('Transit API returned an invalid "$field" value.');
+}
+
+int? _optionalIntField(Map<String, dynamic> json, String field) {
+  final value = json[field];
+  if (value == null) return null;
+  if (value is int && value >= 0) return value;
   throw FormatException('Transit API returned an invalid "$field" value.');
 }

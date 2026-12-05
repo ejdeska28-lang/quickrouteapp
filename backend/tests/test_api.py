@@ -182,6 +182,156 @@ def test_leg_quotes_sum_known_fares_and_preserve_unknowns(
     )
 
 
+def test_selects_nearby_connected_stop_when_nearest_has_no_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+NEAR,Unconnected stop,14.5800,120.9800
+ORIGIN,Connected origin,14.5810,120.9800
+DEST,Connected destination,14.6000,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Connected route
+""",
+        trips_csv="""trip_id,route_id
+T1,R1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id
+T1,1,ORIGIN
+T1,2,DEST
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+""",
+    )
+    with running_server(data, monkeypatch) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+            },
+        ) as response:
+            payload = json.loads(response.read())
+
+    assert payload["origin_stop"]["id"] == "ORIGIN"
+    assert payload["destination_stop"]["id"] == "DEST"
+    assert payload["routes"]
+    assert payload["routes"][0]["walking_distance_meters"] > 0
+
+
+def test_returns_clipped_gtfs_shape_for_ride(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+B,Destination,14.6000,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Shaped route
+""",
+        trips_csv="""trip_id,route_id,shape_id
+T1,R1,S1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id
+T1,1,A
+T1,2,B
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+""",
+        shapes_csv="""shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+""",
+    )
+    with running_server(data, monkeypatch) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+            },
+        ) as response:
+            payload = json.loads(response.read())
+
+    leg = payload["routes"][0]["legs"][0]
+    assert leg["geometry_source"] == "gtfs_shape"
+    assert leg["geometry"] == [
+        {"latitude": 14.58, "longitude": 120.98},
+        {"latitude": 14.59, "longitude": 120.99},
+        {"latitude": 14.6, "longitude": 121.0},
+    ]
+
+
+def test_calendar_frequency_and_travel_time_estimates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+B,Destination,14.6000,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Timed route
+""",
+        trips_csv="""route_id,service_id,trip_id
+R1,WK,T1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+""",
+        calendar_csv="""service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+WK,1,1,1,1,1,0,0,20200101,20351231
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,600,0
+""",
+    )
+    with running_server(data, monkeypatch) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-02T07:00:00+08:00",
+            },
+        ) as response:
+            weekday_payload = json.loads(response.read())
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-01T07:00:00+08:00",
+            },
+        ) as response:
+            sunday_payload = json.loads(response.read())
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-02T08:00:00+08:00",
+            },
+        ) as response:
+            off_schedule_payload = json.loads(response.read())
+
+    route = weekday_payload["routes"][0]
+    assert route["estimated_minutes"] == 25
+    assert route["legs"][0]["estimated_minutes"] == 20
+    assert route["legs"][0]["wait_minutes"] == 5
+    assert sunday_payload["routes"] == []
+    assert off_schedule_payload["routes"] == []
+
+
 def test_plan_validation_and_body_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     with running_server(make_test_data(), monkeypatch) as base_url:
         request = Request(

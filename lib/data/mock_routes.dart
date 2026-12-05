@@ -41,6 +41,7 @@ class Segment {
     List<LatLng>? path,
     this.intermediateStops = const [],
     this.fareQuote,
+    this.geometryIsApproximate = false,
     String? routeName,
     String? startName,
     String? endName,
@@ -66,6 +67,7 @@ class Segment {
   final List<LatLng>? geometry;
   final List<Place> intermediateStops;
   final FareQuote? fareQuote;
+  final bool geometryIsApproximate;
   final String routeName;
   final String startName;
   final String endName;
@@ -119,6 +121,7 @@ class Segment {
     distanceMeters: _distanceMeters,
     instructions: _instructions,
     fareQuote: fareQuote,
+    geometryIsApproximate: geometryIsApproximate,
     durationAvailable: durationAvailable,
     fareAvailable: fareAvailable,
   );

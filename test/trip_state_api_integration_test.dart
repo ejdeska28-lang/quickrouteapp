@@ -95,6 +95,7 @@ void main() {
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
       gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
       transitPlanner: _apiClient(
         (_) async => throw http.ClientException('offline'),
       ),

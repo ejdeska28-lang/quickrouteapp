@@ -23,6 +23,7 @@ void main() {
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
       gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
     );
     final origin = Place(
       id: 'origin',

@@ -42,7 +42,7 @@ B1_1,2,C,00:12:00,00:12:00
 trip_id,start_time,end_time,headway_secs,exact_times
 J1_1,05:00:00,07:00:00,600,0
 J1_2,07:00:00,09:00:00,900,0
-B1_1,05:00:00,07:00:00,480,0
+B1_1,05:00:00,09:00:00,480,0
 ''',
       routeModes: '''
 route_id,mode
@@ -73,9 +73,9 @@ B1,bus
     expect(directRide.intermediateStops.single.name, 'Mid, Market');
     expect(directRide.routeName, 'J1 · Jeepney, north loop');
     expect(directRoute.departureTime, leaveTime);
-    expect(directRoute.waitingMinutes, 7);
+    expect(directRoute.waitingMinutes, 8);
     expect(directRoute.headwayEstimateAvailable, isTrue);
-    expect(directRoute.estimatedMinutes, 37);
+    expect(directRoute.estimatedMinutes, 38);
     expect(directRoute.fareForPassenger('Regular'), 14);
     expect(directRoute.fareForPassenger('Student'), 11.25);
     expect(directRoute.totalFare, directRoute.fareForPassenger('Regular'));
@@ -106,6 +106,71 @@ B1,bus
     );
     expect(transferStep.durationMinutes, 0);
     expect(transferStep.instructions, contains('not included'));
+  });
+
+  test('filters by GTFS calendar and estimates frequency wait time', () {
+    final planner = LocalGtfsPlanner.fromCsvTexts(
+      stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+''',
+      routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,Timed route
+''',
+      trips: '''
+route_id,service_id,trip_id
+R1,WK,T1
+''',
+      stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+''',
+      frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,600,0
+''',
+      calendar: '''
+service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+WK,1,1,1,1,1,0,0,20200101,20351231
+''',
+      routeModes: '''
+route_id,mode
+R1,jeepney
+''',
+      fareConfig: _fareConfig,
+    );
+    final origin = _place('origin', 'Origin', 14.58, 120.98);
+    final destination = _place('destination', 'Destination', 14.60, 121.00);
+
+    final weekday = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 2, 2, 7),
+      allowedModes: const {'Jeepney'},
+    );
+    final sunday = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 2, 1, 7),
+      allowedModes: const {'Jeepney'},
+    );
+    final outsideFrequencyWindow = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 2, 2, 8),
+      allowedModes: const {'Jeepney'},
+    );
+
+    expect(weekday.single.totalMinutes, 25);
+    expect(weekday.single.waitingMinutes, 5);
+    expect(sunday, isEmpty);
+    expect(outsideFrequencyWindow, isEmpty);
   });
 
   test('bundled Manila GTFS supports a station-matrix LRT-1 fare', () async {

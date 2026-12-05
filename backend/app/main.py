@@ -6,6 +6,7 @@ import math
 import os
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
@@ -21,6 +22,35 @@ DATA_SOURCE = "Sakay.ph / DOTC GTFS"
 DATA_VINTAGE = "2013-2015"
 
 TransitMode = Literal["lrt1", "lrt2", "bus", "jeepney"]
+MANILA_TIMEZONE = timezone(timedelta(hours=8))
+
+
+@dataclass(frozen=True)
+class ServiceCalendar:
+    weekdays: frozenset[int]
+    start_date: date
+    end_date: date
+
+    def runs_on(self, service_date: date) -> bool:
+        return (
+            self.start_date <= service_date <= self.end_date
+            and service_date.weekday() in self.weekdays
+        )
+
+
+@dataclass(frozen=True)
+class FrequencyWindow:
+    start_seconds: int
+    end_seconds: int
+    headway_seconds: int
+
+
+@dataclass(frozen=True)
+class RideSchedule:
+    service_id: str | None
+    departure_seconds: int | None
+    duration_minutes: int | None
+    frequencies: tuple[FrequencyWindow, ...]
 
 
 @dataclass(frozen=True)
@@ -43,6 +73,72 @@ class Route:
 class Ride:
     route: Route
     stops: tuple[Stop, ...]
+    geometry: tuple[tuple[float, float], ...]
+    geometry_source: str
+    schedules: tuple[RideSchedule, ...] = ()
+
+    def estimate(
+        self,
+        departure_time: datetime,
+        calendars: dict[str, ServiceCalendar],
+    ) -> tuple[int | None, int] | None:
+        second_of_day = (
+            departure_time.hour * 3600
+            + departure_time.minute * 60
+            + departure_time.second
+        )
+        available: list[RideSchedule] = []
+        for schedule in self.schedules:
+            service_calendar = calendars.get(schedule.service_id or "")
+            if service_calendar is not None and not service_calendar.runs_on(
+                departure_time.date()
+            ):
+                continue
+            if calendars and schedule.service_id and service_calendar is None:
+                continue
+            if schedule.frequencies:
+                if not any(
+                    window.start_seconds <= second_of_day < window.end_seconds
+                    for window in schedule.frequencies
+                ):
+                    continue
+            elif (
+                schedule.departure_seconds is not None
+                and schedule.departure_seconds < second_of_day
+            ):
+                continue
+            available.append(schedule)
+
+        if not available:
+            return None
+        durations = [
+            schedule.duration_minutes
+            for schedule in available
+            if schedule.duration_minutes is not None
+        ]
+        if not durations:
+            return (None, 0) if not self.schedules or available else None
+        durations.sort()
+        duration = durations[len(durations) // 2]
+        headways = [
+            window.headway_seconds
+            for schedule in available
+            for window in schedule.frequencies
+            if window.start_seconds <= second_of_day < window.end_seconds
+        ]
+        if headways:
+            headways.sort()
+            return duration, math.ceil(headways[len(headways) // 2] / 120)
+        exact_departures = [
+            schedule.departure_seconds
+            for schedule in available
+            if schedule.departure_seconds is not None
+        ]
+        if exact_departures:
+            return duration, math.ceil(
+                (min(exact_departures) - second_of_day) / 60
+            )
+        return duration, 0
 
 
 class TransitData:
@@ -51,10 +147,12 @@ class TransitData:
         stops: dict[str, Stop],
         routes: dict[str, Route],
         rides_by_origin: dict[str, list[Ride]],
+        calendars: dict[str, ServiceCalendar] | None = None,
     ) -> None:
         self.stops = stops
         self.routes = routes
         self.rides_by_origin = rides_by_origin
+        self.calendars = calendars or {}
 
     @classmethod
     def from_csv_strings(
@@ -65,6 +163,9 @@ class TransitData:
         trips_csv: str,
         stop_times_csv: str,
         route_modes_csv: str,
+        shapes_csv: str = "",
+        calendar_csv: str = "",
+        frequencies_csv: str = "",
     ) -> "TransitData":
         stops = _load_stops_from_rows(_read_csv_text(stops_csv, "stops.txt"))
         route_modes = _load_route_modes_from_rows(
@@ -74,13 +175,47 @@ class TransitData:
             _read_csv_text(routes_csv, "routes.txt"), route_modes
         )
         trips = _load_trips_from_rows(_read_csv_text(trips_csv, "trips.txt"), routes)
+        trip_services = _load_trip_services_from_rows(
+            _read_csv_text(trips_csv, "trips.txt")
+        )
+        trip_shapes = _load_trip_shapes_from_rows(
+            _read_csv_text(trips_csv, "trips.txt")
+        )
         stop_times = _load_stop_times_from_rows(
             _read_csv_text(stop_times_csv, "stop_times.txt"), trips, stops
+        )
+        shapes = (
+            _load_shapes_from_rows(_read_csv_text(shapes_csv, "shapes.txt"))
+            if shapes_csv.strip()
+            else {}
+        )
+        calendars = (
+            _load_calendars_from_rows(_read_csv_text(calendar_csv, "calendar.txt"))
+            if calendar_csv.strip()
+            else {}
+        )
+        _validate_trip_services(trip_services, calendars)
+        trip_frequencies = (
+            _load_frequencies_from_rows(
+                _read_csv_text(frequencies_csv, "frequencies.txt"), trips
+            )
+            if frequencies_csv.strip()
+            else {}
         )
         return cls(
             stops,
             routes,
-            _build_rides(stops, routes, trips, stop_times),
+            _build_rides(
+                stops,
+                routes,
+                trips,
+                stop_times,
+                trip_shapes,
+                shapes,
+                trip_services,
+                trip_frequencies,
+            ),
+            calendars,
         )
 
     @classmethod
@@ -89,9 +224,32 @@ class TransitData:
         stops = _load_stops(gtfs_root / "stops.txt")
         route_modes = _load_route_modes(data_root / "reference" / "route_modes.csv")
         routes = _load_routes(gtfs_root / "routes.txt", route_modes)
-        trips = _load_trips(gtfs_root / "trips.txt", routes)
+        trip_rows = _read_csv(gtfs_root / "trips.txt")
+        trips = _load_trips_from_rows(trip_rows, routes, "trips.txt")
+        trip_services = _load_trip_services_from_rows(trip_rows)
+        trip_shapes = _load_trip_shapes_from_rows(trip_rows)
         stop_times = _load_stop_times(gtfs_root / "stop_times.txt", trips, stops)
-        return cls(stops, routes, _build_rides(stops, routes, trips, stop_times))
+        shapes = _load_shapes(gtfs_root / "shapes.txt")
+        calendars = _load_calendars(gtfs_root / "calendar.txt")
+        _validate_trip_services(trip_services, calendars)
+        trip_frequencies = _load_frequencies(
+            gtfs_root / "frequencies.txt", trips
+        )
+        return cls(
+            stops,
+            routes,
+            _build_rides(
+                stops,
+                routes,
+                trips,
+                stop_times,
+                trip_shapes,
+                shapes,
+                trip_services,
+                trip_frequencies,
+            ),
+            calendars,
+        )
 
     def nearest_stop(self, latitude: float, longitude: float) -> Stop:
         return min(
@@ -101,9 +259,90 @@ class TransitData:
             ),
         )
 
+    def nearby_stops(
+        self, latitude: float, longitude: float, limit: int = 8
+    ) -> list[tuple[Stop, float]]:
+        candidates = [
+            (
+                stop,
+                haversine_meters(
+                    latitude, longitude, stop.latitude, stop.longitude
+                ),
+            )
+            for stop in self.stops.values()
+        ]
+        candidates.sort(key=lambda candidate: (candidate[1], candidate[0].id))
+        return candidates[:limit]
+
+    def best_connected_stops(
+        self,
+        origin: tuple[float, float],
+        destination: tuple[float, float],
+        max_results: int,
+        max_snap_distance_meters: int,
+        departure_time: datetime | None = None,
+    ) -> tuple[Stop, Stop, float, float, list[dict[str, object]]]:
+        departure_time = departure_time or datetime.now(MANILA_TIMEZONE)
+        origin_candidates = self.nearby_stops(*origin)
+        destination_candidates = self.nearby_stops(*destination)
+        best: tuple[
+            tuple[float, int, int, str, str],
+            Stop,
+            Stop,
+            float,
+            float,
+            list[dict[str, object]],
+        ] | None = None
+        for origin_stop, origin_distance in origin_candidates:
+            if origin_distance > max_snap_distance_meters:
+                continue
+            for destination_stop, destination_distance in destination_candidates:
+                if (
+                    destination_distance > max_snap_distance_meters
+                    or origin_stop.id == destination_stop.id
+                ):
+                    continue
+                itineraries = self.plan_stop_ids(
+                    origin_stop.id, destination_stop.id, max_results, departure_time
+                )
+                if not itineraries:
+                    continue
+                transfers = min(int(route["transfers"]) for route in itineraries)
+                stop_count = min(
+                    sum(int(ride["stop_count"]) for ride in route["rides"])
+                    for route in itineraries
+                )
+                score = (
+                    origin_distance + destination_distance,
+                    transfers,
+                    stop_count,
+                    origin_stop.id,
+                    destination_stop.id,
+                )
+                if best is None or score < best[0]:
+                    best = (
+                        score,
+                        origin_stop,
+                        destination_stop,
+                        origin_distance,
+                        destination_distance,
+                        itineraries,
+                    )
+        if best is not None:
+            return best[1], best[2], best[3], best[4], best[5]
+
+        origin_stop, origin_distance = origin_candidates[0]
+        destination_stop, destination_distance = destination_candidates[0]
+        return origin_stop, destination_stop, origin_distance, destination_distance, []
+
     def plan_stop_ids(
-        self, origin_stop_id: str, destination_stop_id: str, max_results: int
+        self,
+        origin_stop_id: str,
+        destination_stop_id: str,
+        max_results: int,
+        departure_time: datetime | None = None,
     ) -> list[dict[str, object]]:
+        departure_time = departure_time or datetime.now(MANILA_TIMEZONE)
         if origin_stop_id not in self.stops:
             raise ValueError("Origin stop was not found.")
         if destination_stop_id not in self.stops:
@@ -124,13 +363,21 @@ class TransitData:
                 candidates.append(rides)
 
         for first_ride in self.rides_by_origin.get(origin_stop_id, []):
+            first_estimate = first_ride.estimate(departure_time, self.calendars)
+            if first_estimate is None:
+                continue
             if first_ride.stops[-1].id == destination_stop_id:
                 add_candidate((first_ride,))
                 continue
             for next_ride in self.rides_by_origin.get(first_ride.stops[-1].id, []):
+                transfer_departure = departure_time + timedelta(
+                    minutes=(first_estimate[0] or 0) + first_estimate[1]
+                )
                 if (
                     next_ride.stops[-1].id == destination_stop_id
                     and next_ride.route.id != first_ride.route.id
+                    and next_ride.estimate(transfer_departure, self.calendars)
+                    is not None
                 ):
                     add_candidate((first_ride, next_ride))
 
@@ -142,13 +389,24 @@ class TransitData:
             )
         )
 
-        return [
-            {
+        result = []
+        for itinerary in candidates[:max_results]:
+            ride_responses = []
+            ride_departure = departure_time
+            for ride in itinerary:
+                estimate = ride.estimate(ride_departure, self.calendars)
+                ride_responses.append(
+                    _ride_response(ride, ride_departure, self.calendars)
+                )
+                if estimate is not None:
+                    ride_departure += timedelta(
+                        minutes=(estimate[0] or 0) + estimate[1]
+                    )
+            result.append({
                 "transfers": len(itinerary) - 1,
-                "rides": [_ride_response(ride) for ride in itinerary],
-            }
-            for itinerary in candidates[:max_results]
-        ]
+                "rides": ride_responses,
+            })
+        return result
 
 
 class FareCalculator:
@@ -253,7 +511,16 @@ class FareCalculator:
         }
 
 
-def _ride_response(ride: Ride) -> dict[str, object]:
+def _ride_response(
+    ride: Ride,
+    departure_time: datetime | None = None,
+    calendars: dict[str, ServiceCalendar] | None = None,
+) -> dict[str, object]:
+    estimate = (
+        ride.estimate(departure_time, calendars or {})
+        if departure_time is not None
+        else None
+    )
     return {
         "route_id": ride.route.id,
         "route_name": ride.route.short_name,
@@ -262,6 +529,17 @@ def _ride_response(ride: Ride) -> dict[str, object]:
         "boarding_stop": _stop_response(ride.stops[0]),
         "alighting_stop": _stop_response(ride.stops[-1]),
         "stop_count": len(ride.stops) - 1,
+        "estimated_minutes": estimate[0] if estimate is not None else None,
+        "wait_minutes": (
+            estimate[1]
+            if estimate is not None and estimate[0] is not None
+            else None
+        ),
+        "geometry": [
+            {"latitude": latitude, "longitude": longitude}
+            for latitude, longitude in ride.geometry
+        ],
+        "geometry_source": ride.geometry_source,
     }
 
 
@@ -431,9 +709,146 @@ def _load_trips_from_rows(
     return result
 
 
+def _load_trip_shapes_from_rows(
+    rows: list[dict[str, str]],
+) -> dict[str, str]:
+    return {
+        trip_id: shape_id
+        for row in rows
+        if (trip_id := row.get("trip_id", "").strip())
+        and (shape_id := row.get("shape_id", "").strip())
+    }
+
+def _load_trip_services_from_rows(rows: list[dict[str, str]]) -> dict[str, str]:
+    return {
+        trip_id: service_id
+        for row in rows
+        if (trip_id := row.get("trip_id", "").strip())
+        and (service_id := row.get("service_id", "").strip())
+    }
+
+
+def _validate_trip_services(
+    trip_services: dict[str, str],
+    calendars: dict[str, ServiceCalendar],
+) -> None:
+    if not calendars:
+        return
+    unknown_services = set(trip_services.values()).difference(calendars)
+    if unknown_services:
+        raise ValueError(
+            "trips.txt references service IDs missing from calendar.txt: "
+            + ", ".join(sorted(unknown_services))
+        )
+
+
+def _load_shapes(path: Path) -> dict[str, tuple[tuple[float, float], ...]]:
+    return _load_shapes_from_rows(_read_csv(path), path.name)
+
+
+def _load_shapes_from_rows(
+    rows: list[dict[str, str]], filename: str = "shapes.txt"
+) -> dict[str, tuple[tuple[float, float], ...]]:
+    points: dict[str, list[tuple[int, float, float]]] = defaultdict(list)
+    for row in rows:
+        shape_id = _required(row, "shape_id", filename)
+        try:
+            sequence = int(_required(row, "shape_pt_sequence", filename))
+            latitude = float(_required(row, "shape_pt_lat", filename))
+            longitude = float(_required(row, "shape_pt_lon", filename))
+        except ValueError as error:
+            raise ValueError(f"{filename} contains an invalid shape point.") from error
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            raise ValueError(f"{filename} contains out-of-range coordinates.")
+        points[shape_id].append((sequence, latitude, longitude))
+    return {
+        shape_id: tuple(
+            (latitude, longitude)
+            for _, latitude, longitude in sorted(shape_points)
+        )
+        for shape_id, shape_points in points.items()
+        if len(shape_points) >= 2
+    }
+
+def _load_calendars(path: Path) -> dict[str, ServiceCalendar]:
+    return _load_calendars_from_rows(_read_csv(path), path.name)
+
+
+def _load_calendars_from_rows(
+    rows: list[dict[str, str]], filename: str = "calendar.txt"
+) -> dict[str, ServiceCalendar]:
+    day_names = (
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    )
+    calendars: dict[str, ServiceCalendar] = {}
+    for row in rows:
+        service_id = _required(row, "service_id", filename)
+        if service_id in calendars:
+            raise ValueError(f"{filename} has duplicate service_id {service_id}.")
+        try:
+            weekdays = frozenset(
+                index
+                for index, day in enumerate(day_names)
+                if _required(row, day, filename) == "1"
+            )
+            if any(_required(row, day, filename) not in {"0", "1"} for day in day_names):
+                raise ValueError
+            start_date = datetime.strptime(
+                _required(row, "start_date", filename), "%Y%m%d"
+            ).date()
+            end_date = datetime.strptime(
+                _required(row, "end_date", filename), "%Y%m%d"
+            ).date()
+        except ValueError as error:
+            raise ValueError(f"{filename} has an invalid service calendar.") from error
+        if end_date < start_date:
+            raise ValueError(f"{filename} has an invalid date range.")
+        calendars[service_id] = ServiceCalendar(weekdays, start_date, end_date)
+    return calendars
+
+
+def _load_frequencies(
+    path: Path, trips: dict[str, str]
+) -> dict[str, tuple[FrequencyWindow, ...]]:
+    return _load_frequencies_from_rows(_read_csv(path), trips, path.name)
+
+
+def _load_frequencies_from_rows(
+    rows: list[dict[str, str]],
+    trips: dict[str, str],
+    filename: str = "frequencies.txt",
+) -> dict[str, tuple[FrequencyWindow, ...]]:
+    windows: dict[str, list[FrequencyWindow]] = defaultdict(list)
+    for row in rows:
+        trip_id = _required(row, "trip_id", filename)
+        if trip_id not in trips:
+            raise ValueError(f"{filename} references unknown trip {trip_id}.")
+        try:
+            start = _service_seconds(_required(row, "start_time", filename))
+            end = _service_seconds(_required(row, "end_time", filename))
+            headway = int(_required(row, "headway_secs", filename))
+        except ValueError as error:
+            raise ValueError(f"{filename} has an invalid frequency.") from error
+        if start >= end or headway <= 0:
+            raise ValueError(f"{filename} has an invalid frequency.")
+        windows[trip_id].append(FrequencyWindow(start, end, headway))
+    return {trip_id: tuple(values) for trip_id, values in windows.items()}
+
+
 def _load_stop_times(
     path: Path, trips: dict[str, str], stops: dict[str, Stop]
-) -> dict[str, list[tuple[int, str]]]:
+) -> dict[str, list[tuple[int, str, int | None, int | None]]]:
     return _load_stop_times_from_rows(_read_csv(path), trips, stops, path.name)
 
 
@@ -442,8 +857,8 @@ def _load_stop_times_from_rows(
     trips: dict[str, str],
     stops: dict[str, Stop],
     filename: str = "stop_times.txt",
-) -> dict[str, list[tuple[int, str]]]:
-    result: dict[str, list[tuple[int, str]]] = defaultdict(list)
+) -> dict[str, list[tuple[int, str, int | None, int | None]]]:
+    result: dict[str, list[tuple[int, str, int | None, int | None]]] = defaultdict(list)
     for row in rows:
         trip_id = _required(row, "trip_id", filename)
         stop_id = _required(row, "stop_id", filename)
@@ -453,28 +868,56 @@ def _load_stop_times_from_rows(
             raise ValueError(f"Trip {trip_id} references unknown stop {stop_id}.")
         try:
             sequence = int(_required(row, "stop_sequence", filename))
+            arrival_text = row.get("arrival_time", "").strip()
+            departure_text = row.get("departure_time", "").strip()
+            arrival = _service_seconds(arrival_text) if arrival_text else None
+            departure = _service_seconds(departure_text) if departure_text else None
         except ValueError as error:
-            raise ValueError(f"{filename} has an invalid stop_sequence.") from error
-        result[trip_id].append((sequence, stop_id))
+            raise ValueError(f"{filename} has invalid time or stop_sequence.") from error
+        result[trip_id].append((sequence, stop_id, arrival, departure))
     return result
+
+
+def _service_seconds(value: str) -> int:
+    parts = value.split(":")
+    if len(parts) != 3:
+        raise ValueError("Invalid GTFS time.")
+    hours, minutes, seconds = (int(part) for part in parts)
+    if hours < 0 or not 0 <= minutes < 60 or not 0 <= seconds < 60:
+        raise ValueError("Invalid GTFS time.")
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def _build_rides(
     stops: dict[str, Stop],
     routes: dict[str, Route],
     trips: dict[str, str],
-    stop_times: dict[str, list[tuple[int, str]]],
+    stop_times: dict[str, list[tuple[int, str, int | None, int | None]]],
+    trip_shapes: dict[str, str] | None = None,
+    shapes: dict[str, tuple[tuple[float, float], ...]] | None = None,
+    trip_services: dict[str, str] | None = None,
+    trip_frequencies: dict[str, tuple[FrequencyWindow, ...]] | None = None,
 ) -> dict[str, list[Ride]]:
-    patterns: dict[tuple[str, tuple[str, ...]], None] = {}
+    trip_shapes = trip_shapes or {}
+    shapes = shapes or {}
+    trip_services = trip_services or {}
+    trip_frequencies = trip_frequencies or {}
+    patterns: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
     for trip_id, trip_stop_times in stop_times.items():
-        ordered_ids = tuple(stop_id for _, stop_id in sorted(trip_stop_times))
+        ordered_ids = tuple(stop_id for _, stop_id, _, _ in sorted(trip_stop_times))
         if len(ordered_ids) > 1:
-            patterns[(trips[trip_id], ordered_ids)] = None
+            pattern_key = (trips[trip_id], ordered_ids)
+            patterns[pattern_key].append(trip_id)
 
     rides_by_origin: dict[str, list[Ride]] = defaultdict(list)
     seen_segments: set[tuple[str, tuple[str, ...]]] = set()
-    for route_id, pattern in patterns:
+    for (route_id, pattern), trip_ids in patterns.items():
         route = routes[route_id]
+        pattern_shapes = [
+            trip_shapes[trip_id]
+            for trip_id in trip_ids
+            if trip_shapes.get(trip_id) in shapes
+        ]
         for start in range(len(pattern) - 1):
             for end in range(start + 1, len(pattern)):
                 stop_ids = pattern[start : end + 1]
@@ -482,10 +925,88 @@ def _build_rides(
                 if segment_key in seen_segments:
                     continue
                 seen_segments.add(segment_key)
+                ride_stops = tuple(stops[stop_id] for stop_id in stop_ids)
+                schedules = []
+                for trip_id in trip_ids:
+                    ordered_times = sorted(stop_times[trip_id])
+                    start_time = ordered_times[start]
+                    end_time = ordered_times[end]
+                    departure_seconds = start_time[3]
+                    arrival_seconds = end_time[2]
+                    duration_minutes = None
+                    if departure_seconds is not None and arrival_seconds is not None:
+                        duration_seconds = arrival_seconds - departure_seconds
+                        if duration_seconds > 0:
+                            duration_minutes = max(1, round(duration_seconds / 60))
+                    schedules.append(
+                        RideSchedule(
+                            trip_services.get(trip_id),
+                            departure_seconds,
+                            duration_minutes,
+                            trip_frequencies.get(trip_id, ()),
+                        )
+                    )
+                shape_geometry = next(
+                    (
+                        _slice_shape(
+                            shapes[shape_id], ride_stops[0], ride_stops[-1]
+                        )
+                        for shape_id in pattern_shapes
+                        if shape_id in shapes
+                    ),
+                    (),
+                )
                 rides_by_origin[stop_ids[0]].append(
-                    Ride(route, tuple(stops[stop_id] for stop_id in stop_ids))
+                    Ride(
+                        route,
+                        ride_stops,
+                        shape_geometry
+                        or tuple(
+                            (stop.latitude, stop.longitude) for stop in ride_stops
+                        ),
+                        "gtfs_shape" if shape_geometry else "stop_sequence",
+                        tuple(schedules),
+                    )
                 )
     return dict(rides_by_origin)
+
+
+def _slice_shape(
+    shape: tuple[tuple[float, float], ...],
+    boarding: Stop,
+    alighting: Stop,
+) -> tuple[tuple[float, float], ...]:
+    boarding_index = min(
+        range(len(shape)),
+        key=lambda index: haversine_meters(
+            boarding.latitude,
+            boarding.longitude,
+            shape[index][0],
+            shape[index][1],
+        ),
+    )
+    alighting_index = min(
+        range(len(shape)),
+        key=lambda index: haversine_meters(
+            alighting.latitude,
+            alighting.longitude,
+            shape[index][0],
+            shape[index][1],
+        ),
+    )
+    start, end = sorted((boarding_index, alighting_index))
+    points = list(shape[start : end + 1])
+    if boarding_index > alighting_index:
+        points.reverse()
+    if haversine_meters(
+        boarding.latitude, boarding.longitude, points[0][0], points[0][1]
+    ) > 5:
+        points.insert(0, (boarding.latitude, boarding.longitude))
+    if haversine_meters(
+        alighting.latitude, alighting.longitude, points[-1][0], points[-1][1]
+    ) > 5:
+        points.append((alighting.latitude, alighting.longitude))
+    return tuple(points) if len(points) >= 2 else ()
 
 
 def _cors_origins(environment: str) -> tuple[str, ...]:
@@ -614,14 +1135,23 @@ def create_server(
                     raise ValueError("max_results must be an integer.")
                 if not 1 <= max_results <= 10:
                     raise ValueError("max_results must be between 1 and 10.")
+                departure_time = _parse_departure_time(payload.get("departure_time"))
             except ValueError as error:
                 self._send_json(422, {"error": {"code": "invalid_request", "message": str(error)}})
                 return
 
-            origin_stop = transit_data.nearest_stop(origin[0], origin[1])
-            destination_stop = transit_data.nearest_stop(destination[0], destination[1])
-            origin_distance = haversine_meters(
-                origin[0], origin[1], origin_stop.latitude, origin_stop.longitude
+            (
+                origin_stop,
+                destination_stop,
+                origin_distance,
+                destination_distance,
+                itineraries,
+            ) = transit_data.best_connected_stops(
+                origin,
+                destination,
+                max_results,
+                max_snap_distance_meters,
+                departure_time,
             )
             if origin_distance > max_snap_distance_meters:
                 self._send_json(
@@ -638,12 +1168,6 @@ def create_server(
                     },
                 )
                 return
-            destination_distance = haversine_meters(
-                destination[0],
-                destination[1],
-                destination_stop.latitude,
-                destination_stop.longitude,
-            )
             if destination_distance > max_snap_distance_meters:
                 self._send_json(
                     422,
@@ -659,13 +1183,6 @@ def create_server(
                     },
                 )
                 return
-            if origin_stop.id == destination_stop.id:
-                itineraries: list[dict[str, object]] = []
-            else:
-                itineraries = transit_data.plan_stop_ids(
-                    origin_stop.id, destination_stop.id, max_results
-                )
-
             walking_distance_meters = round(origin_distance + destination_distance)
             routes: list[dict[str, object]] = []
             for index, itinerary in enumerate(itineraries, start=1):
@@ -703,6 +1220,23 @@ def create_server(
                             },
                         }
                     )
+                ride_minutes = [
+                    leg.get("estimated_minutes")
+                    for leg in itinerary_legs
+                    if isinstance(leg, dict)
+                ]
+                estimated_minutes = (
+                    math.ceil(walking_distance_meters / 75)
+                    + sum(
+                        int(leg["estimated_minutes"]) + int(leg["wait_minutes"] or 0)
+                        for leg in itinerary_legs
+                        if isinstance(leg, dict)
+                        and isinstance(leg.get("estimated_minutes"), int)
+                    )
+                    if len(ride_minutes) == len(itinerary_legs)
+                    and all(isinstance(value, int) for value in ride_minutes)
+                    else None
+                )
                 routes.append({
                     "id": f"gtfs-{index}",
                     "title": " + ".join(
@@ -710,7 +1244,7 @@ def create_server(
                         for ride in rides
                     ),
                     "transfers": itinerary["transfers"],
-                    "estimated_minutes": None,
+                    "estimated_minutes": estimated_minutes,
                     "walking_distance_meters": walking_distance_meters,
                     "total_fare": fares_by_passenger["regular"],
                     "fares_by_passenger": fares_by_passenger,
@@ -718,9 +1252,10 @@ def create_server(
                     "data_source": DATA_SOURCE,
                     "feed_vintage": DATA_VINTAGE,
                     "estimate_disclaimer": (
-                        "Transit schedules and fares are estimates from a "
-                        "2013–2015 GTFS feed. Access and egress distances are "
-                        "straight-line estimates."
+                        "Travel times use dated GTFS calendars, stop times, "
+                        "and headway intervals. This 2013–2015 feed is stale; "
+                        "times and fares are estimates, and walking distances "
+                        "are straight-line estimates."
                     ),
                 })
 
@@ -731,8 +1266,9 @@ def create_server(
                 "data_source": DATA_SOURCE,
                 "feed_vintage": DATA_VINTAGE,
                 "estimate_disclaimer": (
-                    "Transit schedules and fares are estimates from a "
-                    "2013–2015 GTFS feed. Access and egress distances are "
+                    "Travel times use dated GTFS calendars, stop times, and "
+                    "headway intervals. This 2013–2015 feed is stale; times "
+                    "and fares are estimates, and walking distances are "
                     "straight-line estimates."
                 ),
             })
@@ -816,6 +1352,20 @@ def _coordinate(payload: dict[str, object], field: str) -> tuple[float, float]:
     if not math.isfinite(longitude) or not -180 <= longitude <= 180:
         raise ValueError(f"{field}.longitude is out of range.")
     return latitude, longitude
+
+
+def _parse_departure_time(value: object) -> datetime:
+    if value is None:
+        return datetime.now(MANILA_TIMEZONE)
+    if not isinstance(value, str) or not value or len(value) > 40:
+        raise ValueError("departure_time must be an ISO-8601 timestamp.")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("departure_time must be an ISO-8601 timestamp.") from error
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=MANILA_TIMEZONE)
+    return parsed.astimezone(MANILA_TIMEZONE)
 
 
 if __name__ == "__main__":

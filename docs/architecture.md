@@ -154,15 +154,16 @@ It builds direct and up-to-one-transfer itineraries from the ordered GTFS stop
 sequences. Transit ride geometry follows those stops; OSRM is used only for
 walking access/egress geometry.
 
-The planner estimates in-vehicle time from historical stop-time intervals and
-waiting time from half the route's average GTFS headway. The displayed
-departure is the rider's selected leave time, not a published or live
-timetable. The source feed is Sakay.ph / DOTC data from approximately 2013–15;
-its calendar dates were extended during feed preparation and do not mean those
-services are currently operating. Routes, schedules, durations, headways, and
-fares are estimates and may be outdated. Up to 10 matches are shown, and route
-rankings compare those results only. Transfer time is not included in the trip
-duration estimate.
+The planner filters trips by the selected date's GTFS service calendar and
+frequency window. It estimates in-vehicle time from stop-time intervals and
+waiting time from half the active headway or the next scheduled departure,
+advancing the estimate across transfers. The displayed departure is the
+rider's selected leave time, not a live timetable. The source feed is Sakay.ph
+/ DOTC data from approximately 2013–15; its calendar dates were extended during
+feed preparation and do not mean those services are currently operating.
+Routes, schedules, durations, headways, and fares are estimates and may be
+outdated. Transfer walking and connection slack are not included. Up to 10
+matches are shown, and route rankings compare those results only.
 
 Fare estimates are loaded from `data/reference/fare_config.json`: road fares
 use mode-specific base/per-kilometre and discount rules, and rail fares use

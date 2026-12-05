@@ -18,12 +18,15 @@ Supabase service.
 {
   "origin": {"latitude": 14.580, "longitude": 120.980},
   "destination": {"latitude": 14.600, "longitude": 121.000},
-  "max_results": 5
+  "max_results": 5,
+  "departure_time": "2026-02-02T07:00:00+08:00"
 }
 ```
 
 Coordinates are finite and within latitude/longitude bounds. `max_results`
-defaults to 5 and must be from 1 through 10.
+defaults to 5 and must be from 1 through 10. `departure_time` is an optional
+ISO-8601 timestamp; timestamps without an offset are interpreted as Manila
+local time. If omitted, the server uses its current Manila time.
 
 ## Plan response
 
@@ -34,7 +37,12 @@ The response contains `routes`, snapped `origin_stop` and `destination_stop`,
 per-leg `fare_quote.fares_by_passenger` entries are `null` when the applicable
 fare is not known; clients must not display those values as zero. Each leg
 includes its own quote source, effective date, and note when available.
-`estimated_minutes` is `null` when no schedule estimate is available.
+Each leg also includes `estimated_minutes` and `wait_minutes`, which are `null`
+when no schedule estimate is available. Route duration sums access/egress
+walking estimates, ride durations, and scheduled/headway waits; transfer walking
+and connection slack are not included. `calendar.txt`, `stop_times.txt`, and
+`frequencies.txt` provide service-day validity and time estimates; they are
+historical data, not live operations.
 `walking_distance_meters` is the straight-line distance from each endpoint to
 its snapped stop, summed as an access/egress estimate; it is not pedestrian
 route geometry.

@@ -51,9 +51,11 @@ class QuickRouteState extends ChangeNotifier {
     RouteGeometryService? routeGeometryService,
     Future<LocalGtfsPlanner> Function()? gtfsLoader,
     TransitPlanner? transitPlanner,
+    DateTime Function()? clock,
   }) : _routeGeometryService = routeGeometryService ?? OsrmRoutingService(),
        _gtfsLoader = gtfsLoader ?? LocalGtfsPlanner.loadFromAssets,
-       _transitPlanner = transitPlanner ?? TransitPlanner() {
+       _transitPlanner = transitPlanner ?? TransitPlanner(),
+       _clock = clock ?? DateTime.now {
     _updateRoutes();
     _load();
     _transitDataReady = _loadTransitData();
@@ -62,6 +64,7 @@ class QuickRouteState extends ChangeNotifier {
   final RouteGeometryService _routeGeometryService;
   final Future<LocalGtfsPlanner> Function() _gtfsLoader;
   final TransitPlanner _transitPlanner;
+  final DateTime Function() _clock;
   int _apiRoutesRequestId = 0;
   bool _isApiRouteLoading = false;
   String? _apiRouteNotice;
@@ -638,6 +641,7 @@ class QuickRouteState extends ChangeNotifier {
       final plan = await _transitPlanner.planRoute(
         origin: origin.location,
         destination: destination.location,
+        departureTime: _departureTimeForChoice(),
       );
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
       final apiRoutes = <DemoRoute>[
@@ -770,18 +774,21 @@ class QuickRouteState extends ChangeNotifier {
           direction: ride.route.longName.isEmpty
               ? ride.route.shortName
               : ride.route.longName,
-          estimatedMinutes: 0,
+          estimatedMinutes: ride.estimatedMinutes ?? 0,
           fare: ride.fareQuote?.faresByPassenger['regular'] ?? 0,
           fareQuote: _fareQuoteFromApi(ride.fareQuote),
           fareAvailable: ride.fareQuote?.faresByPassenger.isNotEmpty ?? false,
           originPlace: _placeFromTransitStop(ride.boardingStop),
           destinationPlace: _placeFromTransitStop(ride.alightingStop),
           stops: ride.stopCount,
-          geometry: [ride.boardingStop.location, ride.alightingStop.location],
+          geometry:
+              ride.geometry ??
+              [ride.boardingStop.location, ride.alightingStop.location],
+          geometryIsApproximate: ride.geometryIsApproximate,
           routeName: ride.route.shortName,
           startName: ride.boardingStop.name,
           endName: ride.alightingStop.name,
-          durationAvailable: false,
+          durationAvailable: ride.estimatedMinutes != null,
         ),
     ];
     final source = '${plan.dataSource} • ${plan.feedVintage}';
@@ -919,7 +926,7 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   DateTime _departureTimeForChoice() {
-    final now = DateTime.now();
+    final now = _clock();
     final match = RegExp(
       r'^(\d{1,2}):(\d{2})\s*(AM|PM)$',
       caseSensitive: false,

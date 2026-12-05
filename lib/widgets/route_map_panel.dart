@@ -475,7 +475,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                   Polyline(
                     points: entry.value.geometry!,
                     strokeWidth: 9,
-                    pattern: _modePattern(entry.value.transportMode),
+                    pattern: _ridePattern(entry.value),
                     color: Colors.white.withValues(
                       alpha:
                           selectedLegIndex == null ||
@@ -494,7 +494,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                           ? 1
                           : 0.3,
                     ),
-                    pattern: _modePattern(entry.value.transportMode),
+                    pattern: _ridePattern(entry.value),
                   ),
                 ],
             ],
@@ -680,6 +680,11 @@ StrokePattern _modePattern(String mode) => switch (mode) {
   'City bus (PUB)' => const StrokePattern.dotted(),
   _ => const StrokePattern.solid(),
 };
+
+StrokePattern _ridePattern(TransportLeg leg) =>
+    leg.geometryIsApproximate
+    ? StrokePattern.dashed(segments: const [5, 5])
+    : _modePattern(leg.transportMode);
 
 class _StopMarker extends StatelessWidget {
   const _StopMarker({required this.icon, required this.description});

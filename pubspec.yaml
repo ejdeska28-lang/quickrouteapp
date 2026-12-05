@@ -68,6 +68,10 @@ flutter:
     - docs/data/gtfs/trips.txt
     - docs/data/gtfs/stop_times.txt
     - docs/data/gtfs/frequencies.txt
+    - docs/data/gtfs/shapes.txt
+    - docs/data/gtfs/calendar.txt
+    - docs/data/gtfs/agency.txt
+    - docs/data/gtfs/feed_info.txt
     - docs/data/reference/route_modes.csv
     - docs/data/reference/fare_config.json
 

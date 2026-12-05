@@ -50,6 +50,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 6, 1, 8),
     );
     await state.transitDataReady;
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
@@ -75,7 +76,10 @@ void main() {
     () async {
       SharedPreferences.setMockInitialValues({});
       final geometryService = FakeRouteGeometryService();
-      final state = QuickRouteState(routeGeometryService: geometryService);
+      final state = QuickRouteState(
+        routeGeometryService: geometryService,
+        clock: () => DateTime(2026, 6, 1, 8),
+      );
       await state.transitDataReady;
       state
         ..setOriginPlace(
@@ -116,6 +120,7 @@ void main() {
       routeGeometryService: FakeRouteGeometryService(
         failureMessage: 'Service unavailable',
       ),
+      clock: () => DateTime(2026, 6, 1, 8),
     );
     await state.transitDataReady;
     state
@@ -328,6 +333,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 6, 1, 8),
     );
     await state.transitDataReady;
     final origin = mockPlaces.firstWhere((place) => place.id == 'sampaloc');
@@ -372,6 +378,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 6, 1, 8),
     );
     await state.transitDataReady;
     await state.setPreferredTransports({'LRT-1'});
@@ -427,6 +434,7 @@ void main() {
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
       gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
     );
     final origin = Place(
       id: 'origin',
@@ -473,7 +481,10 @@ void main() {
     expect(state.selectedFare, lessThan(state.selectedRoute.totalFare));
     expect(find.text('Fare comparison'), findsOneWidget);
     expect(find.text('Per-leg breakdown'), findsOneWidget);
-    expect(find.textContaining('fixture · Effective 2026-09-28'), findsOneWidget);
+    expect(
+      find.textContaining('fixture · Effective 2026-09-28'),
+      findsOneWidget,
+    );
     expect(find.text('Student'), findsWidgets);
   });
 
