@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_ROOT = PROJECT_ROOT / "docs" / "data"
 MAX_REQUEST_BODY_BYTES = 16 * 1024
+DEFAULT_MAX_SNAP_DISTANCE_METERS = 1000
 DATA_SOURCE = "Sakay.ph / DOTC GTFS"
 DATA_VINTAGE = "2013-2015"
 
@@ -536,6 +537,7 @@ def create_server(
     if environment not in {"development", "production"}:
         raise ValueError("QUICKROUTE_ENV must be development or production.")
     allowed_origins = _cors_origins(environment)
+    max_snap_distance_meters = _max_snap_distance_meters()
     transit_data = data or TransitData.load()
     fare_calculator = fare_calculator or FareCalculator()
 
@@ -618,6 +620,45 @@ def create_server(
 
             origin_stop = transit_data.nearest_stop(origin[0], origin[1])
             destination_stop = transit_data.nearest_stop(destination[0], destination[1])
+            origin_distance = haversine_meters(
+                origin[0], origin[1], origin_stop.latitude, origin_stop.longitude
+            )
+            if origin_distance > max_snap_distance_meters:
+                self._send_json(
+                    422,
+                    {
+                        "error": {
+                            "code": "outside_supported_area",
+                            "message": (
+                                "Origin is outside the supported transit area. "
+                                "Choose a location within "
+                                f"{max_snap_distance_meters} metres of a GTFS stop."
+                            ),
+                        }
+                    },
+                )
+                return
+            destination_distance = haversine_meters(
+                destination[0],
+                destination[1],
+                destination_stop.latitude,
+                destination_stop.longitude,
+            )
+            if destination_distance > max_snap_distance_meters:
+                self._send_json(
+                    422,
+                    {
+                        "error": {
+                            "code": "outside_supported_area",
+                            "message": (
+                                "Destination is outside the supported transit area. "
+                                "Choose a location within "
+                                f"{max_snap_distance_meters} metres of a GTFS stop."
+                            ),
+                        }
+                    },
+                )
+                return
             if origin_stop.id == destination_stop.id:
                 itineraries: list[dict[str, object]] = []
             else:
@@ -625,17 +666,43 @@ def create_server(
                     origin_stop.id, destination_stop.id, max_results
                 )
 
+            walking_distance_meters = round(origin_distance + destination_distance)
             routes: list[dict[str, object]] = []
             for index, itinerary in enumerate(itineraries, start=1):
-                rides = [ride for ride in _rides_from_response(transit_data, itinerary)]
+                itinerary_legs = itinerary["rides"]
+                rides = _rides_from_response(transit_data, itinerary)
                 fare_quotes = [fare_calculator.quote(ride) for ride in rides]
                 fares_by_passenger = {
-                    passenger: sum(
-                        quote[passenger] if quote is not None and isinstance(quote.get(passenger), (int, float)) else 0
-                        for quote in fare_quotes
-                    )
+                    passenger: _sum_known_fares(fare_quotes, passenger)
                     for passenger in ("regular", "student", "senior", "pwd")
                 }
+                legs = []
+                for leg, quote in zip(itinerary_legs, fare_quotes):
+                    legs.append(
+                        {
+                            **leg,
+                            "fare_quote": {
+                                "fares_by_passenger": {
+                                    passenger: (
+                                        quote.get(passenger)
+                                        if quote is not None
+                                        else None
+                                    )
+                                    for passenger in (
+                                        "regular",
+                                        "student",
+                                        "senior",
+                                        "pwd",
+                                    )
+                                },
+                                "source": quote.get("source") if quote else None,
+                                "effective_date": (
+                                    quote.get("effective_date") if quote else None
+                                ),
+                                "note": quote.get("note") if quote else None,
+                            },
+                        }
+                    )
                 routes.append({
                     "id": f"gtfs-{index}",
                     "title": " + ".join(
@@ -644,13 +711,17 @@ def create_server(
                     ),
                     "transfers": itinerary["transfers"],
                     "estimated_minutes": None,
-                    "walking_distance_meters": 0,
+                    "walking_distance_meters": walking_distance_meters,
                     "total_fare": fares_by_passenger["regular"],
                     "fares_by_passenger": fares_by_passenger,
-                    "legs": itinerary["rides"],
+                    "legs": legs,
                     "data_source": DATA_SOURCE,
                     "feed_vintage": DATA_VINTAGE,
-                    "estimate_disclaimer": "Transit schedules and fares are estimates from a 2013–2015 GTFS feed.",
+                    "estimate_disclaimer": (
+                        "Transit schedules and fares are estimates from a "
+                        "2013–2015 GTFS feed. Access and egress distances are "
+                        "straight-line estimates."
+                    ),
                 })
 
             self._send_json(200, {
@@ -659,11 +730,48 @@ def create_server(
                 "destination_stop": _stop_response(destination_stop),
                 "data_source": DATA_SOURCE,
                 "feed_vintage": DATA_VINTAGE,
-                "estimate_disclaimer": "Transit schedules and fares are estimates from a 2013–2015 GTFS feed.",
+                "estimate_disclaimer": (
+                    "Transit schedules and fares are estimates from a "
+                    "2013–2015 GTFS feed. Access and egress distances are "
+                    "straight-line estimates."
+                ),
             })
 
     port = int(os.getenv("PORT", "8000"))
     return ThreadingHTTPServer(("0.0.0.0", port), Handler)
+
+
+def _max_snap_distance_meters() -> int:
+    value = os.getenv(
+        "QUICKROUTE_MAX_SNAP_DISTANCE_METERS",
+        str(DEFAULT_MAX_SNAP_DISTANCE_METERS),
+    )
+    try:
+        distance = int(value)
+    except ValueError as error:
+        raise ValueError(
+            "QUICKROUTE_MAX_SNAP_DISTANCE_METERS must be a positive integer."
+        ) from error
+    if distance <= 0:
+        raise ValueError(
+            "QUICKROUTE_MAX_SNAP_DISTANCE_METERS must be a positive integer."
+        )
+    return distance
+
+
+def _sum_known_fares(
+    quotes: list[dict[str, object] | None], passenger: str
+) -> float | None:
+    values = [
+        quote.get(passenger) if quote is not None else None
+        for quote in quotes
+    ]
+    if not values or any(
+        not isinstance(value, (int, float)) or isinstance(value, bool)
+        for value in values
+    ):
+        return None
+    return sum(value for value in values if isinstance(value, (int, float)))
 
 
 def _rides_from_response(

@@ -1,5 +1,4 @@
 import 'package:flutter_map/flutter_map.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:latlong2/latlong.dart';
 
 abstract final class MapConfig {
@@ -23,15 +22,12 @@ abstract final class MapConfig {
   static const pedroGil = LatLng(14.5763, 120.988);
   static const sampleDestination = LatLng(14.574, 120.99);
 
-  static String get tileUrlTemplate {
-    final envUrl = dotenv.isInitialized
-        ? dotenv.env['CARTO_RASTER_TILE_URL']
-        : null;
-    const dartDefineUrl = String.fromEnvironment('CARTO_RASTER_TILE_URL');
-    if (envUrl != null && envUrl.trim().isNotEmpty) return envUrl.trim();
-    if (dartDefineUrl.isNotEmpty) return dartDefineUrl;
-    return 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
-  }
+  static const _tileUrlOverride = String.fromEnvironment(
+    'CARTO_RASTER_TILE_URL',
+  );
+  static String get tileUrlTemplate => _tileUrlOverride.isNotEmpty
+      ? _tileUrlOverride
+      : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
 
   static const tileSubdomains = ['a', 'b', 'c', 'd'];
   static const userAgentPackageName = 'org.quickroute.eacmanila';

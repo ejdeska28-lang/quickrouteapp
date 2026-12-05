@@ -47,6 +47,7 @@ class Segment {
     this._distanceMeters,
     this._instructions,
     this.durationAvailable = true,
+    this.fareAvailable = true,
   }) : geometry = geometry ?? path,
        routeName = routeName ?? direction,
        startName = startName ?? origin,
@@ -71,6 +72,7 @@ class Segment {
   final int? _distanceMeters;
   final String? _instructions;
   final bool durationAvailable;
+  final bool fareAvailable;
 
   int get durationMinutes => estimatedMinutes;
   int get stopCount => stops ?? 0;
@@ -91,9 +93,12 @@ class Segment {
     return distance.round();
   }
 
-  double? fareForPassenger(String passenger) =>
-      fareQuote?.forPassenger(passenger) ??
-      (passenger == 'Regular' ? fare : null);
+  double? fareForPassenger(String passenger) {
+    final quote = fareQuote;
+    if (quote != null) return quote.forPassenger(passenger);
+    if (!fareAvailable) return null;
+    return passenger == 'Regular' ? fare : null;
+  }
 
   Segment copyWith({List<LatLng>? geometry}) => Segment(
     transportMode: transportMode,
@@ -115,6 +120,7 @@ class Segment {
     instructions: _instructions,
     fareQuote: fareQuote,
     durationAvailable: durationAvailable,
+    fareAvailable: fareAvailable,
   );
 }
 
@@ -184,6 +190,7 @@ class RouteOption {
   String get departureTimeLabel => _formatTime(departureTime ?? DateTime.now());
 
   String get arrivalTimeLabel {
+    if (!durationAvailable) return 'Unavailable';
     final arrival = arrivalTime;
     final hour = arrival.hour % 12 == 0 ? 12 : arrival.hour % 12;
     final minute = arrival.minute.toString().padLeft(2, '0');

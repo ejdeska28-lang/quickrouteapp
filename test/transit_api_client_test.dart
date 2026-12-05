@@ -12,9 +12,7 @@ void main() {
     final client = TransitPlanner(
       client: MockClient((request) async {
         expect(request.url.path, '/plan');
-        postedBody = Map<String, Object>.from(
-          jsonDecode(request.body) as Map,
-        );
+        postedBody = Map<String, Object>.from(jsonDecode(request.body) as Map);
         return http.Response(
           jsonEncode({
             'routes': [
@@ -40,6 +38,17 @@ void main() {
                     'boarding_stop': _stop('A', 'Vito Cruz'),
                     'alighting_stop': _stop('B', 'Pedro Gil'),
                     'stop_count': 2,
+                    'fare_quote': {
+                      'fares_by_passenger': {
+                        'regular': 19.0,
+                        'student': 9.5,
+                        'senior': 9.5,
+                        'pwd': 9.5,
+                      },
+                      'source': 'fixture fare source',
+                      'effective_date': '2026-09-28',
+                      'note': 'Fixture estimate.',
+                    },
                   },
                 ],
               },
@@ -62,10 +71,7 @@ void main() {
       destination: const LatLng(14.5763, 120.988),
     );
 
-    expect(postedBody['origin'], {
-      'latitude': 14.5636,
-      'longitude': 120.995,
-    });
+    expect(postedBody['origin'], {'latitude': 14.5636, 'longitude': 120.995});
     expect(postedBody['destination'], {
       'latitude': 14.5763,
       'longitude': 120.988,
@@ -73,6 +79,14 @@ void main() {
     expect(plan.feedVintage, '2013-2015');
     expect(plan.routes.single.estimatedMinutes, isNull);
     expect(plan.routes.single.rides.single.route.mode, TransitMode.lrt1);
+    expect(
+      plan.routes.single.rides.single.fareQuote?.faresByPassenger['regular'],
+      19,
+    );
+    expect(
+      plan.routes.single.rides.single.fareQuote?.source,
+      'fixture fare source',
+    );
   });
 
   test('rejects invalid route coordinates before making a request', () async {
@@ -100,7 +114,9 @@ void main() {
     final failingClient = TransitPlanner(
       client: MockClient(
         (_) async => http.Response(
-          jsonEncode({'error': {'code': 'invalid_request'}}),
+          jsonEncode({
+            'error': {'code': 'invalid_request'},
+          }),
           422,
         ),
       ),
@@ -140,6 +156,38 @@ void main() {
           (error) => error.message,
           'message',
           'Could not connect to the transit service. Check that the backend is running and CORS allows this web app.',
+        ),
+      ),
+    );
+  });
+
+  test('exposes unsupported transit coverage as a distinct error', () async {
+    final client = TransitPlanner(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'error': {
+              'code': 'outside_supported_area',
+              'message': 'Origin is outside the supported transit area. Choose a location within 1000 metres of a GTFS stop.',
+            },
+          }),
+          422,
+        ),
+      ),
+      baseUri: Uri.parse('https://api.example.com'),
+    );
+    addTearDown(client.close);
+
+    await expectLater(
+      client.planRoute(
+        origin: const LatLng(14.58, 120.98),
+        destination: const LatLng(14.60, 121),
+      ),
+      throwsA(
+        isA<TransitApiUnsupportedAreaException>().having(
+          (error) => error.message,
+          'message',
+          contains('outside the supported transit area'),
         ),
       ),
     );
@@ -190,9 +238,4 @@ Map<String, Object> _stop(
   String name, {
   double latitude = 14.58,
   double longitude = 120.98,
-}) => {
-  'id': id,
-  'name': name,
-  'latitude': latitude,
-  'longitude': longitude,
-};
+}) => {'id': id, 'name': name, 'latitude': latitude, 'longitude': longitude};

@@ -30,8 +30,14 @@ defaults to 5 and must be from 1 through 10.
 The response contains `routes`, snapped `origin_stop` and `destination_stop`,
 `data_source`, `feed_vintage`, and `estimate_disclaimer`. Each route contains
 `id`, `title`, `transfers`, `estimated_minutes`, `walking_distance_meters`,
-`total_fare`, `fares_by_passenger`, `legs`, and GTFS metadata.
+`total_fare`, `fares_by_passenger`, `legs`, and GTFS metadata. Fare totals and
+per-leg `fare_quote.fares_by_passenger` entries are `null` when the applicable
+fare is not known; clients must not display those values as zero. Each leg
+includes its own quote source, effective date, and note when available.
 `estimated_minutes` is `null` when no schedule estimate is available.
+`walking_distance_meters` is the straight-line distance from each endpoint to
+its snapped stop, summed as an access/egress estimate; it is not pedestrian
+route geometry.
 
 Errors use:
 
@@ -51,6 +57,17 @@ or data failures. Request bodies are capped at 16 KiB.
 - `QUICKROUTE_CORS_ORIGINS` is an optional comma-separated exact HTTPS origin
   list in production. Development allows localhost ports 7357 and 55500 by
   default. Wildcard origins are rejected.
+- `QUICKROUTE_MAX_SNAP_DISTANCE_METERS` defaults to `1000`. An origin or
+  destination farther than this distance from every stop in the loaded GTFS
+  feed returns `422` with error code `outside_supported_area`.
 
 The transit feed is the circa 2013–2015 Sakay.ph / DOTC GTFS data. Responses
 must be disclosed as estimates and are not real-time schedule information.
+The same snap-distance value can be supplied to Flutter builds with
+`--dart-define=QUICKROUTE_MAX_SNAP_DISTANCE_METERS=1000`; keep the client and
+backend values aligned when changing it. Flutter configuration uses Dart
+defines such as `QUICKROUTE_API_BASE_URL`, `OSRM_WALKING_URL`,
+`OSRM_DRIVING_URL`, and `CARTO_RASTER_TILE_URL`; a local `.env` file is not
+required or bundled. Release builds default to the deployed Render API at
+`https://quickroute-transit-api.onrender.com`; `QUICKROUTE_API_BASE_URL` can
+override it. Debug builds without that define use the local development API.

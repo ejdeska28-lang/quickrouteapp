@@ -148,7 +148,7 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
             SizedBox(width: 12),
-            Expanded(child: Text('Checking live transit routes…')),
+            Expanded(child: Text('Checking backend transit routes…')),
           ],
         ),
       );
@@ -237,6 +237,7 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
   Widget _selectedSection(QuickRouteState state) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      _routeSourceStatus(state),
       if (state.isRouteGeometryLoading)
         const Padding(
           padding: EdgeInsets.only(bottom: 8),
@@ -254,6 +255,40 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
           ? RouteDetailView(state: state)
           : RouteCardList(state: state),
     ],
+  );
+
+  Widget _routeSourceStatus(QuickRouteState state) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Route source: ${state.routeSource}',
+          style: const TextStyle(
+            color: Color(0xFF5C4C46),
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        if (state.isApiRouteLoading)
+          Text(
+            state.hasActiveTrip
+                ? 'Checking the backend; showing the local GTFS fallback meanwhile.'
+                : 'Checking for backend transit routes.',
+            style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
+          ),
+        if (state.apiRouteNotice case final notice?)
+          Text(
+            notice,
+            style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
+          ),
+        if (state.selectedRoute.dataSource case final source?)
+          Text(
+            source,
+            style: const TextStyle(color: Color(0xFF887775), fontSize: 11),
+          ),
+      ],
+    ),
   );
 }
 
@@ -422,7 +457,10 @@ class RouteCardList extends StatelessWidget {
 }
 
 String _primaryRanking(Set<String> rankings) =>
-    const ['Optimal', 'Fastest', 'Cheapest'].firstWhere(rankings.contains);
+    const ['Optimal', 'Fastest', 'Cheapest'].firstWhere(
+      rankings.contains,
+      orElse: () => rankings.contains('Backend API') ? 'Backend API' : 'Route',
+    );
 
 class _RouteModeBar extends StatelessWidget {
   const _RouteModeBar({required this.route});
@@ -438,17 +476,28 @@ class _RouteModeBar extends StatelessWidget {
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
+            final durationsAvailable = segments.every(
+              (segment) => segment.durationAvailable,
+            );
             final totalMinutes = segments.fold<int>(
               0,
-              (total, segment) => total + segment.durationMinutes,
+              (total, segment) =>
+                  total +
+                  (segment.durationAvailable ? segment.durationMinutes : 0),
             );
             final widths = [
               for (final segment in segments)
-                _proportionalSegmentWidth(
-                  constraints.maxWidth,
-                  segment.durationMinutes,
-                  totalMinutes,
-                ),
+                durationsAvailable
+                    ? _proportionalSegmentWidth(
+                        constraints.maxWidth,
+                        segment.durationMinutes,
+                        totalMinutes,
+                      )
+                    : _proportionalSegmentWidth(
+                        constraints.maxWidth,
+                        1,
+                        segments.length,
+                      ),
             ];
             final totalWidth = widths.fold<double>(
               0,
@@ -466,7 +515,7 @@ class _RouteModeBar extends StatelessWidget {
                         container: true,
                         label:
                             '${segments[index].transportMode}, '
-                            '${segments[index].durationMinutes} minutes',
+                            '${segments[index].durationAvailable ? '${segments[index].durationMinutes} minutes' : 'duration unavailable'}',
                         child: Container(
                           width: widths[index],
                           height: 36,
@@ -485,7 +534,9 @@ class _RouteModeBar extends StatelessWidget {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '${segments[index].durationMinutes}m',
+                                segments[index].durationAvailable
+                                    ? '${segments[index].durationMinutes}m'
+                                    : 'N/A',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 12,
@@ -527,11 +578,7 @@ class RouteDetailView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final route = state.selectedRoute;
-    final ranking = route.tags.contains('Optimal')
-        ? 'Optimal'
-        : route.tags.contains('Fastest')
-        ? 'Fastest'
-        : 'Cheapest';
+    final ranking = _primaryRanking(route.tags);
     final selectedFare = route.fareForPassenger(state.passengerType);
     final regularFare = route.fareForPassenger('Regular');
     return Column(
@@ -551,9 +598,10 @@ class RouteDetailView extends StatelessWidget {
         ),
         Semantics(
           header: true,
-          label:
-              '$ranking route. ${route.totalMinutes} minutes. '
-              'Arrive ${route.arrivalTimeLabel}.',
+          label: route.durationAvailable
+              ? '$ranking route. ${route.totalMinutes} minutes. '
+                    'Arrive ${route.arrivalTimeLabel}.'
+              : '$ranking route. Travel duration and arrival time unavailable.',
           child: Card(
             color: const Color(0xFFF8E9EB),
             child: Padding(
@@ -574,9 +622,11 @@ class RouteDetailView extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Leave ${route.departureTimeLabel} · '
-                    '${route.totalMinutes} min · '
-                    'Arrive ${route.arrivalTimeLabel}',
+                    route.durationAvailable
+                        ? 'Leave ${route.departureTimeLabel} · '
+                              '${route.totalMinutes} min · '
+                              'Arrive ${route.arrivalTimeLabel}'
+                        : 'Travel duration and arrival time unavailable',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 4),
@@ -592,10 +642,7 @@ class RouteDetailView extends StatelessWidget {
                   if (route.transfers > 0)
                     const Text(
                       'Transfer time is not included in the estimate',
-                      style: TextStyle(
-                        color: Color(0xFF5C4C46),
-                        fontSize: 12,
-                      ),
+                      style: TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
                     ),
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
@@ -648,6 +695,9 @@ class _RouteOptionCard extends StatelessWidget {
     final selected = state.selectedRoute.id == route.id;
     final fare = _passengerFare(state, route);
     final fareLabel = _formatFare(fare);
+    final durationLabel = route.durationAvailable
+        ? '${route.totalMinutes} min'
+        : 'Duration unavailable';
     final accessibleRankings = [
       for (final badge in const ['Optimal', 'Fastest', 'Cheapest'])
         if (route.tags.contains(badge))
@@ -656,14 +706,15 @@ class _RouteOptionCard extends StatelessWidget {
             'Fastest' => 'Fastest route',
             _ => 'Cheapest route',
           },
+      if (route.tags.contains('Backend API')) 'Backend API route',
     ].join(', ');
     return Semantics(
       selected: selected,
       button: true,
       label:
           '$accessibleRankings. ${selected ? 'Selected. ' : ''}'
-          '${route.totalMinutes} minutes, fare $fareLabel, '
-          'arrive ${route.arrivalTimeLabel}, '
+          '${route.durationAvailable ? '${route.totalMinutes} minutes' : 'duration unavailable'}, fare $fareLabel, '
+          '${route.durationAvailable ? 'arrive ${route.arrivalTimeLabel}' : 'arrival time unavailable'}, '
           '${route.transfers} transfers.',
       child: InkWell(
         onTap: () => state.selectRoute(route),
@@ -689,6 +740,8 @@ class _RouteOptionCard extends StatelessWidget {
                       spacing: 4,
                       runSpacing: 4,
                       children: [
+                        if (route.tags.contains('Backend API'))
+                          const _RouteStrategyBadge('Backend API'),
                         for (final badge in const [
                           'Optimal',
                           'Fastest',
@@ -712,7 +765,7 @@ class _RouteOptionCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                '${route.totalMinutes} min',
+                durationLabel,
                 style: const TextStyle(
                   color: Color(0xFF35252A),
                   fontSize: 24,
@@ -737,14 +790,20 @@ class _RouteOptionCard extends StatelessWidget {
                 runSpacing: 4,
                 children: [
                   Text(
-                    'Leave ${route.departureTimeLabel} · '
-                    'Arrive ${route.arrivalTimeLabel}',
+                    route.durationAvailable
+                        ? 'Leave ${route.departureTimeLabel} · '
+                              'Arrive ${route.arrivalTimeLabel}'
+                        : 'Arrival time unavailable',
                   ),
                   Text(
                     '${route.transfers} '
                     '${route.transfers == 1 ? 'transfer' : 'transfers'}',
                   ),
-                  Text('${route.walkingDistance} m walking'),
+                  Text(
+                    route.tags.contains('Backend API')
+                        ? '~${route.walkingDistance} m estimated access/egress'
+                        : '${route.walkingDistance} m walking',
+                  ),
                 ],
               ),
               if (_differenceFromOptimal(state, route, ranking)
@@ -772,6 +831,9 @@ class _RouteOptionCard extends StatelessWidget {
     DemoRoute route,
     String ranking,
   ) {
+    if (!const ['Optimal', 'Fastest', 'Cheapest'].contains(ranking)) {
+      return null;
+    }
     if (ranking == 'Optimal') return null;
     final optimal = state.routes.firstWhere(
       (option) => option.tags.contains('Optimal'),
@@ -806,6 +868,7 @@ class _RouteStrategyBadge extends StatelessWidget {
     final icon = switch (label) {
       'Optimal' => Icons.star_outline,
       'Fastest' => Icons.bolt,
+      'Backend API' => Icons.cloud_outlined,
       _ => Icons.payments_outlined,
     };
     final displayLabel = label == 'Optimal' ? 'Optimal · Recommended' : label;
@@ -840,7 +903,9 @@ class FareComparison extends StatelessWidget {
               _FareCategoryCard(
                 passenger: passenger,
                 fare: route.fareForPassenger(passenger),
-                savings: passenger == 'Regular' || regular == null
+                savings: regular == null
+                    ? null
+                    : passenger == 'Regular'
                     ? 0
                     : route.fareForPassenger(passenger) == null
                     ? null
@@ -905,6 +970,17 @@ class FareComparison extends StatelessWidget {
                               ),
                             ),
                         ],
+                        if (!leg.fareAvailable && leg.fareQuote == null)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Fare unavailable for this leg.',
+                              style: TextStyle(
+                                color: Color(0xFF77747A),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -1086,8 +1162,8 @@ class _ModeCard extends StatelessWidget {
           route == null
               ? 'No matching GTFS route'
               : (route!.durationAvailable
-                    ? '${route!.estimatedMinutes} min · '
-                    : 'Duration unavailable · ') +
+                        ? '${route!.estimatedMinutes} min · '
+                        : 'Duration unavailable · ') +
                     _modeSegmentSummary(selectedLegs!),
           style: const TextStyle(fontSize: 13, color: Color(0xFF887775)),
         ),
@@ -1173,11 +1249,7 @@ class _TransferTimelineRow extends StatelessWidget {
     padding: const EdgeInsets.only(left: 40, bottom: 8),
     child: Row(
       children: [
-        const Icon(
-          Icons.swap_horiz,
-          size: 16,
-          color: Color(0xFF701C2B),
-        ),
+        const Icon(Icons.swap_horiz, size: 16, color: Color(0xFF701C2B)),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
@@ -1217,13 +1289,16 @@ class _TimelineSegmentRow extends StatelessWidget {
       _isWalking ? '' : '${segment.transportMode} · ${segment.routeName}';
 
   String get _line2 {
+    final duration = segment.durationAvailable
+        ? '${segment.durationMinutes} min'
+        : 'Duration unavailable';
     if (_isWalking) {
       return 'Walk ${segment.distanceMeters} m · '
-          '${segment.durationMinutes} min';
+          '$duration';
     }
     final stopCount = segment.stopCount;
     final stopLabel = stopCount == 1 ? 'stop' : 'stops';
-    return 'Ride $stopCount $stopLabel · ${segment.durationMinutes} min · '
+    return 'Ride $stopCount $stopLabel · $duration · '
         '${_formatFare(segment.fareForPassenger(state.passengerType))}';
   }
 

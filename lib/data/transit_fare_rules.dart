@@ -12,7 +12,7 @@ class FareQuote {
     required this.note,
   });
 
-  final double regular;
+  final double? regular;
   final double? student;
   final double? senior;
   final double? pwd;

@@ -383,57 +383,64 @@ class RouteDetailsScreen extends StatelessWidget {
   final DemoRoute route;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Paano pumunta')),
-    body: MaxWidth(
-      maxWidth: 720,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            'Journey Steps',
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-          const SizedBox(height: 12),
-          Card(
-            color: const Color(0xFFF8E9EB),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _SummaryMetric(
-                      label: 'Duration',
-                      value: '${route.estimatedMinutes} min',
+  Widget build(BuildContext context) {
+    final regularFare = route.fareForPassenger('Regular');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Paano pumunta')),
+      body: MaxWidth(
+        maxWidth: 720,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text(
+              'Journey Steps',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 12),
+            Card(
+              color: const Color(0xFFF8E9EB),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: 'Duration',
+                        value: route.durationAvailable
+                            ? '${route.estimatedMinutes} min'
+                            : 'Unavailable',
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: _SummaryMetric(
-                      label: 'Transfers',
-                      value: '${route.transfers}',
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: 'Transfers',
+                        value: '${route.transfers}',
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: _SummaryMetric(
-                      label: 'Fare',
-                      value: '₱${route.totalFare.toStringAsFixed(2)}',
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: 'Fare',
+                        value: regularFare == null
+                            ? 'Unavailable'
+                            : '₱${regularFare.toStringAsFixed(2)}',
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          for (var i = 0; i < route.legs.length; i++) ...[
-            _JourneyLegCard(index: i + 1, leg: route.legs[i], route: route),
+            const SizedBox(height: 12),
+            for (var i = 0; i < route.legs.length; i++) ...[
+              _JourneyLegCard(index: i + 1, leg: route.legs[i], route: route),
+            ],
+            const SizedBox(height: 8),
+            Text('Destination', style: Theme.of(context).textTheme.labelLarge),
+            Text(destination, style: Theme.of(context).textTheme.titleMedium),
           ],
-          const SizedBox(height: 8),
-          Text('Destination', style: Theme.of(context).textTheme.labelLarge),
-          Text(destination, style: Theme.of(context).textTheme.titleMedium),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _LocationPair extends StatelessWidget {
@@ -559,6 +566,15 @@ class _JourneyLegCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isWalk = leg.transportMode == 'Walk';
+    final fare = leg.fareForPassenger('Regular');
+    final fareLabel = isWalk
+        ? 'Free'
+        : fare == null
+        ? 'Fare unavailable'
+        : '₱${fare.toStringAsFixed(2)} fare';
+    final durationLabel = leg.durationAvailable
+        ? '${leg.estimatedMinutes} min'
+        : 'Duration unavailable';
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -617,9 +633,7 @@ class _JourneyLegCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              leg.durationAvailable
-                  ? '${leg.estimatedMinutes} min • ${leg.fare == 0 ? 'Walking' : '₱${leg.fare.toStringAsFixed(2)} fare'}'
-                  : 'Duration unavailable • Ride fare shown in route comparison',
+              '$durationLabel • $fareLabel',
               style: const TextStyle(
                 color: Color(0xFF52785D),
                 fontWeight: FontWeight.w800,

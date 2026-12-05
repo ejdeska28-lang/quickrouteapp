@@ -11,6 +11,7 @@ The backend reads these variables when the application starts:
 | --- | --- | --- |
 | `QUICKROUTE_ENV` | `development` (default) | Set to `production` |
 | `QUICKROUTE_CORS_ORIGINS` | Optional comma-separated exact origins; development defaults include ports `7357` and `55500` | Set only to verified HTTPS browser origins; unset means no browser origins are allowed |
+| `QUICKROUTE_MAX_SNAP_DISTANCE_METERS` | `1000` | Optional positive integer; sets the maximum distance from a GTFS stop |
 
 Origins must be bare origins (scheme, host, optional port), without a path,
 query, fragment, wildcard, or trailing slash. Production origins must use
@@ -19,13 +20,13 @@ HTTPS. The API permits only the methods and header it currently needs (`GET`,
 disables the interactive API documentation endpoints. CORS controls browser
 access; it is not authentication and does not restrict native Flutter clients.
 
-For local development, copy `.env.example` to `.env` if one does not already
-exist, then start the backend from the `backend` directory:
+The Flutter app does not load or bundle `.env`. Set backend variables directly
+in the shell, then start the server from the `backend` directory:
 
 ```powershell
-if (-not (Test-Path ..\.env)) { Copy-Item ..\.env.example ..\.env }
-$env:PYTHONPATH = "."
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file ..\.env
+$env:QUICKROUTE_ENV = "development"
+$env:QUICKROUTE_MAX_SNAP_DISTANCE_METERS = "1000"
+python app\main.py
 ```
 
 In a second terminal from the project root, run Flutter Web on port `7357` to

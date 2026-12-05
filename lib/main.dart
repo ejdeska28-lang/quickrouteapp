@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import 'core/app_config.dart';
 import 'core/trip_state.dart';
 import 'screens/app_shell.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SemanticsBinding.instance.ensureSemantics();
-  await dotenv.load(fileName: '.env');
   runApp(const QuickRouteApp());
 }
 

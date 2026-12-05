@@ -89,7 +89,7 @@ void main() {
     expect(find.text('Optimal · Recommended'), findsOneWidget);
     expect(find.text('Fastest'), findsOneWidget);
     expect(find.text('Cheapest'), findsOneWidget);
-    expect(find.textContaining('2013–2015'), findsOneWidget);
+    expect(find.textContaining('2013–2015'), findsAtLeastNWidgets(1));
 
     await tester.tap(find.text('Optimal · Recommended'));
     await tester.pump();

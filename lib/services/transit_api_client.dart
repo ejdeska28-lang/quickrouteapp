@@ -27,6 +27,7 @@ class TransitStop {
     ),
   );
 }
+
 class TransitRoute {
   const TransitRoute({
     required this.id,
@@ -54,12 +55,14 @@ class TransitRide {
     required this.boardingStop,
     required this.alightingStop,
     required this.stopCount,
+    this.fareQuote,
   });
 
   final TransitRoute route;
   final TransitStop boardingStop;
   final TransitStop alightingStop;
   final int stopCount;
+  final TransitApiFareQuote? fareQuote;
 
   factory TransitRide.fromJson(Map<String, dynamic> json) {
     final mode = switch (_stringField(json, 'mode')) {
@@ -81,6 +84,41 @@ class TransitRide {
       boardingStop: TransitStop.fromJson(_objectField(json, 'boarding_stop')),
       alightingStop: TransitStop.fromJson(_objectField(json, 'alighting_stop')),
       stopCount: _intField(json, 'stop_count'),
+      fareQuote: json['fare_quote'] == null
+          ? null
+          : TransitApiFareQuote.fromJson(_objectField(json, 'fare_quote')),
+    );
+  }
+}
+
+class TransitApiFareQuote {
+  const TransitApiFareQuote({
+    required this.faresByPassenger,
+    required this.source,
+    required this.effectiveDate,
+    required this.note,
+  });
+
+  final Map<String, double> faresByPassenger;
+  final String? source;
+  final String? effectiveDate;
+  final String? note;
+
+  factory TransitApiFareQuote.fromJson(Map<String, dynamic> json) {
+    final faresValue = _objectField(json, 'fares_by_passenger');
+    final fares = <String, double>{};
+    for (final entry in faresValue.entries) {
+      if (entry.value == null) continue;
+      if (entry.value is! num || !(entry.value as num).isFinite) {
+        throw const FormatException('Fare quote contains an invalid fare.');
+      }
+      fares[entry.key] = (entry.value as num).toDouble();
+    }
+    return TransitApiFareQuote(
+      faresByPassenger: Map.unmodifiable(fares),
+      source: _optionalStringField(json, 'source'),
+      effectiveDate: _optionalStringField(json, 'effective_date'),
+      note: _optionalStringField(json, 'note'),
     );
   }
 }
@@ -139,11 +177,16 @@ class TransitApiRoute {
     }
     final fares = <String, double>{};
     for (final entry in faresValue.entries) {
-      if (entry.key is String &&
-          entry.value is num &&
-          (entry.value as num).isFinite) {
-        fares[entry.key as String] = (entry.value as num).toDouble();
+      if (entry.key is! String) {
+        throw const FormatException(
+          'Route response has an invalid passenger fare key.',
+        );
       }
+      if (entry.value == null) continue;
+      if (entry.value is! num || !(entry.value as num).isFinite) {
+        throw const FormatException('Route response has an invalid fare.');
+      }
+      fares[entry.key] = (entry.value as num).toDouble();
     }
     final estimatedValue = json['estimated_minutes'];
     if (estimatedValue != null &&
@@ -159,8 +202,7 @@ class TransitApiRoute {
       );
     }
     final totalValue = json['total_fare'];
-    if (totalValue != null &&
-        (totalValue is! num || !totalValue.isFinite)) {
+    if (totalValue != null && (totalValue is! num || !totalValue.isFinite)) {
       throw const FormatException('Route response has an invalid fare.');
     }
     return TransitApiRoute(
@@ -232,6 +274,10 @@ class TransitApiException implements Exception {
   String toString() => displayMessage;
 }
 
+class TransitApiUnsupportedAreaException extends TransitApiException {
+  const TransitApiUnsupportedAreaException(super.message, {super.requestUri});
+}
+
 class TransitPlanner {
   TransitPlanner({http.Client? client, Uri? baseUri})
     : _client = client ?? http.Client(),
@@ -242,9 +288,12 @@ class TransitPlanner {
   final Uri _baseUri;
   bool get isConfigured =>
       const String.fromEnvironment('QUICKROUTE_API_BASE_URL').isNotEmpty ||
+      kReleaseMode ||
       _baseUriOverride != null;
   final Uri? _baseUriOverride;
   static const _requestTimeout = Duration(seconds: 15);
+  static const _productionApiBaseUrl =
+      'https://quickroute-transit-api.onrender.com';
 
   static Uri _defaultBaseUri() {
     const configuredUrl = String.fromEnvironment(
@@ -252,6 +301,7 @@ class TransitPlanner {
       defaultValue: '',
     );
     if (configuredUrl.isNotEmpty) return Uri.parse(configuredUrl);
+    if (kReleaseMode) return Uri.parse(_productionApiBaseUrl);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return Uri.parse('http://10.0.2.2:8000');
     }
@@ -284,13 +334,14 @@ class TransitPlanner {
         destination.latitude > 90 ||
         destination.longitude < -180 ||
         destination.longitude > 180) {
-      throw ArgumentError.value(destination, 'destination', 'Invalid coordinates.');
+      throw ArgumentError.value(
+        destination,
+        'destination',
+        'Invalid coordinates.',
+      );
     }
     final response = await _post(_baseUri.resolve('/plan'), {
-      'origin': {
-        'latitude': origin.latitude,
-        'longitude': origin.longitude,
-      },
+      'origin': {'latitude': origin.latitude, 'longitude': origin.longitude},
       'destination': {
         'latitude': destination.latitude,
         'longitude': destination.longitude,
@@ -349,6 +400,22 @@ class TransitPlanner {
 
   void _ensureSuccess(http.Response response, Uri uri) {
     if (response.statusCode >= 200 && response.statusCode < 300) return;
+    if (response.statusCode == 422) {
+      try {
+        final decoded = jsonDecode(response.body);
+        final error = decoded is Map<String, dynamic> ? decoded['error'] : null;
+        if (error is Map<String, dynamic> &&
+            error['code'] == 'outside_supported_area') {
+          final message = error['message'];
+          throw TransitApiUnsupportedAreaException(
+            message is String ? message : 'The selected location is outside the supported transit area.',
+            requestUri: uri,
+          );
+        }
+      } on FormatException {
+        // Use the standard status-code message for malformed error bodies.
+      }
+    }
     final message = switch (response.statusCode) {
       404 => 'The transit API endpoint was not found.',
       400 || 422 => 'The trip request is invalid. Check the selected places.',
@@ -382,6 +449,13 @@ Map<String, dynamic> _objectField(Map<String, dynamic> json, String field) =>
 
 String _stringField(Map<String, dynamic> json, String field) {
   final value = json[field];
+  if (value is String) return value;
+  throw FormatException('Transit API returned an invalid "$field" value.');
+}
+
+String? _optionalStringField(Map<String, dynamic> json, String field) {
+  final value = json[field];
+  if (value == null) return null;
   if (value is String) return value;
   throw FormatException('Transit API returned an invalid "$field" value.');
 }

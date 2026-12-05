@@ -57,11 +57,23 @@ class FixtureFareCalculator(FareCalculator):
 
 
 @contextmanager
-def running_server(data: TransitData, monkeypatch: pytest.MonkeyPatch):
+def running_server(
+    data: TransitData,
+    monkeypatch: pytest.MonkeyPatch,
+    fare_calculator: FareCalculator | None = None,
+    max_snap_distance_meters: int | None = None,
+):
     monkeypatch.setenv("PORT", "0")
     monkeypatch.setenv("QUICKROUTE_ENV", "development")
     monkeypatch.delenv("QUICKROUTE_CORS_ORIGINS", raising=False)
-    server = create_server(data, FixtureFareCalculator())
+    if max_snap_distance_meters is None:
+        monkeypatch.delenv("QUICKROUTE_MAX_SNAP_DISTANCE_METERS", raising=False)
+    else:
+        monkeypatch.setenv(
+            "QUICKROUTE_MAX_SNAP_DISTANCE_METERS",
+            str(max_snap_distance_meters),
+        )
+    server = create_server(data, fare_calculator or FixtureFareCalculator())
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     port = server.server_address[1]
@@ -111,6 +123,63 @@ def test_health_and_route_planning(monkeypatch: pytest.MonkeyPatch) -> None:
             assert payload["feed_vintage"] == "2013-2015"
             assert payload["routes"][0]["transfers"] == 0
             assert payload["routes"][0]["legs"][0]["mode"] == "lrt1"
+            assert payload["routes"][0]["total_fare"] is None
+            assert payload["routes"][0]["fares_by_passenger"]["regular"] is None
+            assert payload["routes"][0]["legs"][0]["fare_quote"][
+                "fares_by_passenger"
+            ] == {
+                "regular": None,
+                "student": None,
+                "senior": None,
+                "pwd": None,
+            }
+
+
+class KnownFixtureFareCalculator(FareCalculator):
+    def __init__(self) -> None:
+        self._modes = {}
+
+    def quote(self, ride):
+        if ride.route.mode != "lrt1":
+            return None
+        return {
+            "regular": 20.0,
+            "student": 16.0,
+            "senior": 16.0,
+            "pwd": 16.0,
+            "source": "fixture",
+            "effective_date": "2026-01-01",
+            "note": "Fixture fare.",
+        }
+
+
+def test_leg_quotes_sum_known_fares_and_preserve_unknowns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        KnownFixtureFareCalculator(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            payload = json.loads(response.read())
+
+    direct_route = next(route for route in payload["routes"] if route["transfers"] == 0)
+    assert direct_route["total_fare"] == 20.0
+    assert direct_route["legs"][0]["fare_quote"]["source"] == "fixture"
+    transfer_route = next(route for route in payload["routes"] if route["transfers"] == 1)
+    assert transfer_route["total_fare"] is None
+    assert transfer_route["fares_by_passenger"]["regular"] is None
+    assert all(
+        leg["fare_quote"]["fares_by_passenger"]["regular"] is None
+        for leg in transfer_route["legs"]
+    )
 
 
 def test_plan_validation_and_body_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,6 +205,60 @@ def test_plan_validation_and_body_limit(monkeypatch: pytest.MonkeyPatch) -> None
         with pytest.raises(HTTPError) as error:
             urlopen(oversized, timeout=2)
         assert error.value.code == 413
+
+
+def test_rejects_both_endpoints_outside_gtfs_snap_area(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(make_test_data(), monkeypatch) as base_url:
+        for origin, destination, expected_location in (
+            (
+                {"latitude": 15.0, "longitude": 121.0},
+                {"latitude": 14.6, "longitude": 121.0},
+                "Origin",
+            ),
+            (
+                {"latitude": 14.58, "longitude": 120.98},
+                {"latitude": 15.0, "longitude": 121.0},
+                "Destination",
+            ),
+        ):
+            request = Request(
+                f"{base_url}/plan",
+                data=json.dumps(
+                    {"origin": origin, "destination": destination}
+                ).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(request, timeout=2)
+            assert error.value.code == 422
+            payload = json.loads(error.value.read())
+            assert payload["error"]["code"] == "outside_supported_area"
+            assert expected_location in payload["error"]["message"]
+
+
+def test_snap_distance_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        max_snap_distance_meters=100,
+    ) as base_url:
+        request = Request(
+            f"{base_url}/plan",
+            data=json.dumps(
+                {
+                    "origin": {"latitude": 14.582, "longitude": 120.980},
+                    "destination": {"latitude": 14.600, "longitude": 121.000},
+                }
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        assert error.value.code == 422
 
 
 def test_development_cors(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,6 +22,10 @@ class LocalGtfsPlanner {
     : _patternsByStop = _indexPatterns(patterns);
 
   static const dataSource = 'Sakay.ph / DOTC GTFS (2013–2015)';
+  static const maximumSnapDistanceMeters = int.fromEnvironment(
+    'QUICKROUTE_MAX_SNAP_DISTANCE_METERS',
+    defaultValue: 1000,
+  );
   static const _assetPaths = {
     'stops': 'docs/data/gtfs/stops.txt',
     'routes': 'docs/data/gtfs/routes.txt',
@@ -40,6 +44,19 @@ class LocalGtfsPlanner {
     List<({_GtfsStop stop, int distanceMeters})>
   >
   _nearbyStopCache = {};
+
+  int nearestStopDistanceMeters(LatLng point) {
+    var nearestDistance = double.infinity;
+    for (final stop in _stops.values) {
+      final distance = const Distance().as(
+        LengthUnit.Meter,
+        point,
+        stop.location,
+      );
+      if (distance < nearestDistance) nearestDistance = distance;
+    }
+    return nearestDistance.round();
+  }
 
   static Future<LocalGtfsPlanner> loadFromAssets({AssetBundle? bundle}) async {
     try {
@@ -410,6 +427,8 @@ class LocalGtfsPlanner {
         alightingStop: stops.last.name,
       );
       if (quote == null) return null;
+      final regularFare = quote.regular;
+      if (regularFare == null) return null;
       for (final passenger in _passengerTypes) {
         final fare = quote.forPassenger(passenger);
         if (fare == null) return null;
@@ -427,7 +446,7 @@ class LocalGtfsPlanner {
           destination: stops.last.name,
           direction: '$mode route $shortName',
           estimatedMinutes: rideMinutes,
-          fare: quote.regular,
+          fare: regularFare,
           fareQuote: quote,
           stops: stops.length - 1,
           originPlace: _place(stops.first, mode),

@@ -232,8 +232,9 @@ The Flutter API client accepts HTTP only in debug builds, keeps its 15-second
 request timeout, avoids displaying backend error details, and validates
 geographic coordinate ranges. Backend request validation rejects unexpected
 fields and bounds inputs. GPS remains user-triggered, foreground-only,
-unpersisted, and is not sent to the backend. `.env` files are ignored, with a
-placeholder-only `.env.example` for local configuration. See
+unpersisted, and is not sent to the backend. Flutter runtime configuration is
+provided with `--dart-define`; `.env` is neither loaded nor packaged. Backend
+environment values are set directly in the shell or hosting environment. See
 [security.md](security.md) for setup, test coverage, and remaining risks.
 
 No production host or domain is configured. The backend remains a local,
@@ -277,19 +278,20 @@ cross-origin behavior remain unverified.
 Search results are attributed to OpenStreetMap Nominatim in the UI.
 
 Selected route legs request GeoJSON geometry from OSRM-compatible walking and
-driving services. Configure `OSRM_WALKING_URL` and `OSRM_DRIVING_URL` in the
-local `.env` to use other compatible endpoints. The default driving demo is
-not traffic-aware; failures retain the approximate preview line and are shown
-in trip details.
+driving services. Configure `OSRM_WALKING_URL` and `OSRM_DRIVING_URL` with
+Flutter `--dart-define` values to use other compatible endpoints. The default
+driving demo is not traffic-aware; failures retain the approximate preview
+line and are shown in trip details.
 
 The default raster map style is CARTO Voyager with visible OpenStreetMap and
-CARTO attribution. `CARTO_RASTER_TILE_URL` can override the default.
+CARTO attribution. `CARTO_RASTER_TILE_URL` can override the default through
+`--dart-define`.
 
-The Flutter planner currently generates sample itineraries and fare estimates
-from local Dart data; it does not parse the GTFS feed or call the transit API.
-The UI labels route, time, fare, and discount assumptions as estimates. Saved
-and recent places are stored locally as full place records so external search
-results survive app restarts.
+The Flutter planner uses the bundled Manila GTFS data while querying the
+transit API; local routes remain available as a fallback. Route, time, fare,
+and discount assumptions are labeled as estimates, and unknown fares or
+durations are shown as unavailable. Saved and recent places are stored locally
+as full place records so external search results survive app restarts.
 
 ## Local workflow
 

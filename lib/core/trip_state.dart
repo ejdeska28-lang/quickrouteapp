@@ -9,6 +9,7 @@ import '../data/mock_places.dart';
 import '../data/place_repository.dart';
 import '../data/mock_routes.dart' hide DemoRoute, TransportLeg;
 import '../data/local_gtfs_planner.dart';
+import '../data/transit_fare_rules.dart';
 import '../services/osrm_routing_service.dart';
 import '../services/transit_api_client.dart';
 
@@ -508,6 +509,9 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   void _updateRoutes() {
+    _apiRoutesRequestId++;
+    _isApiRouteLoading = false;
+    _apiRouteNotice = null;
     _routeGeometryRequestId++;
     _isRouteGeometryLoading = false;
     _routeGeometryNotice = null;
@@ -520,6 +524,7 @@ class QuickRouteState extends ChangeNotifier {
       _selectedLegIndex = null;
       _isNavigating = false;
       _navigationStepIndex = 0;
+      _routeSource = 'Local GTFS';
       notifyListeners();
       return;
     }
@@ -532,6 +537,7 @@ class QuickRouteState extends ChangeNotifier {
       _selectedLegIndex = null;
       _isNavigating = false;
       _navigationStepIndex = 0;
+      _routeSource = 'Local GTFS';
       notifyListeners();
       return;
     }
@@ -541,10 +547,39 @@ class QuickRouteState extends ChangeNotifier {
       _routes = const [];
       _modeRoutes = const [];
       _selectedRoute = _emptyRoute;
+      _routeSource = _transitPlanner.isConfigured
+          ? 'Backend API'
+          : 'Local GTFS';
       notifyListeners();
       _tryLoadApiRoutes(origin, destination);
       return;
     }
+    final outsidePlaces = <String>[
+      if (LocalGtfsPlanner.maximumSnapDistanceMeters <= 0 ||
+          planner.nearestStopDistanceMeters(origin.location) >
+              LocalGtfsPlanner.maximumSnapDistanceMeters)
+        origin.name,
+      if (LocalGtfsPlanner.maximumSnapDistanceMeters <= 0 ||
+          planner.nearestStopDistanceMeters(destination.location) >
+              LocalGtfsPlanner.maximumSnapDistanceMeters)
+        destination.name,
+    ];
+    if (outsidePlaces.isNotEmpty) {
+      _routes = const [];
+      _modeRoutes = const [];
+      _selectedRoute = _emptyRoute;
+      _selectedLegIndex = null;
+      _isNavigating = false;
+      _navigationStepIndex = 0;
+      _routeSource = 'Outside supported transit area';
+      _apiRouteNotice =
+          '${outsidePlaces.join(' and ')} ${outsidePlaces.length == 1 ? 'is' : 'are'} '
+          'outside the supported transit area. Choose locations within '
+          '${LocalGtfsPlanner.maximumSnapDistanceMeters} metres of a GTFS stop.';
+      notifyListeners();
+      return;
+    }
+
     final candidates = planner.plan(
       origin: origin,
       destination: destination,
@@ -553,6 +588,9 @@ class QuickRouteState extends ChangeNotifier {
       allowedModes: _preferredTransportModes,
     );
     _modeRoutes = candidates;
+    _routeSource = _transitPlanner.isConfigured
+        ? 'Local GTFS fallback'
+        : 'Local GTFS';
     if (candidates.isEmpty) {
       _routes = const [];
       _selectedRoute = _emptyRoute;
@@ -560,6 +598,7 @@ class QuickRouteState extends ChangeNotifier {
       _isNavigating = false;
       _navigationStepIndex = 0;
       notifyListeners();
+      _tryLoadApiRoutes(origin, destination);
       return;
     }
 
@@ -593,6 +632,7 @@ class QuickRouteState extends ChangeNotifier {
     final requestId = ++_apiRoutesRequestId;
     _isApiRouteLoading = true;
     _apiRouteNotice = null;
+    if (_routes.isEmpty) _routeSource = 'Backend API';
     notifyListeners();
     try {
       final plan = await _transitPlanner.planRoute(
@@ -604,39 +644,90 @@ class QuickRouteState extends ChangeNotifier {
         for (var index = 0; index < plan.routes.length; index++)
           _mapApiRoute(plan, plan.routes[index], origin, destination, index),
       ];
-      if (apiRoutes.isEmpty) {
+      final modeCompatibleRoutes = apiRoutes
+          .where(_matchesPreferredModes)
+          .toList(growable: false);
+      final walkingCompatibleRoutes = modeCompatibleRoutes
+          .where(
+            (route) => route.walkingDistance <= _maximumWalkingDistance.round(),
+          )
+          .toList(growable: false);
+      final matchingRoutes = walkingCompatibleRoutes;
+      if (matchingRoutes.isEmpty) {
         _isApiRouteLoading = false;
-        _apiRouteNotice =
-            'The transit API returned no routes. Showing the local GTFS fallback.';
-        _routeSource = 'Local GTFS fallback';
+        final hasLocalFallback = _routes.isNotEmpty;
+        _apiRouteNotice = plan.routes.isEmpty
+            ? 'The transit API returned no routes.'
+            : modeCompatibleRoutes.isEmpty
+            ? 'No backend routes match your selected transit modes.'
+            : 'Backend routes exceed your maximum walking distance.';
+        if (hasLocalFallback) {
+          _apiRouteNotice = '$_apiRouteNotice Showing local GTFS fallback.';
+          _routeSource = 'Local GTFS fallback';
+        } else {
+          _routeSource = 'No route found';
+        }
         notifyListeners();
         return;
       }
-      _routes = apiRoutes;
-      _modeRoutes = apiRoutes;
-      _selectedRoute = apiRoutes.first;
+      _routes = matchingRoutes;
+      _modeRoutes = matchingRoutes;
+      _selectedRoute = matchingRoutes.first;
       _routeSource = 'Backend API';
       _isApiRouteLoading = false;
       _apiRouteNotice = null;
       _selectedLegIndex = null;
       notifyListeners();
       _loadSelectedRouteGeometry();
+    } on TransitApiUnsupportedAreaException catch (error) {
+      if (_isDisposed || requestId != _apiRoutesRequestId) return;
+      _routes = const [];
+      _modeRoutes = const [];
+      _selectedRoute = _emptyRoute;
+      _selectedLegIndex = null;
+      _isNavigating = false;
+      _navigationStepIndex = 0;
+      _isApiRouteLoading = false;
+      _apiRouteNotice = error.message;
+      _routeSource = 'Outside supported transit area';
+      notifyListeners();
     } on TransitApiException catch (error) {
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
       _isApiRouteLoading = false;
-      _apiRouteNotice =
-          'Backend unavailable. Showing local GTFS fallback. ${error.message}';
-      _routeSource = 'Local GTFS fallback';
+      final hasLocalFallback = _routes.isNotEmpty;
+      _apiRouteNotice = hasLocalFallback
+          ? 'Backend unavailable. Showing local GTFS fallback. ${error.message}'
+          : 'Backend unavailable and no local GTFS route is available. ${error.message}';
+      _routeSource = hasLocalFallback
+          ? 'Local GTFS fallback'
+          : 'No route found';
       notifyListeners();
     } on FormatException catch (error) {
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
       _isApiRouteLoading = false;
-      _apiRouteNotice =
-          'Invalid backend route data. Showing local GTFS fallback. ${error.message}';
-      _routeSource = 'Local GTFS fallback';
+      final hasLocalFallback = _routes.isNotEmpty;
+      _apiRouteNotice = hasLocalFallback
+          ? 'Invalid backend route data. Showing local GTFS fallback. ${error.message}'
+          : 'Invalid backend route data and no local GTFS route is available. ${error.message}';
+      _routeSource = hasLocalFallback
+          ? 'Local GTFS fallback'
+          : 'No route found';
       notifyListeners();
     }
   }
+
+  bool _matchesPreferredModes(DemoRoute route) =>
+      _preferredTransportModes.isEmpty ||
+      route.legs.every((leg) {
+        final mode = switch (leg.transportMode) {
+          'LRT-1' => 'LRT-1',
+          'LRT-2' => 'LRT-2',
+          'Jeepney' => 'Jeepney',
+          'Bus' || 'City bus (PUB)' => 'City bus (PUB)',
+          _ => leg.transportMode,
+        };
+        return _preferredTransportModes.contains(mode);
+      });
 
   DemoRoute _mapApiRoute(
     TransitApiPlan plan,
@@ -646,20 +737,29 @@ class QuickRouteState extends ChangeNotifier {
     int index,
   ) {
     final fares = <String, double>{};
-    for (final entry in apiRoute.faresByPassenger.entries) {
-      switch (entry.key) {
-        case 'regular':
-          fares['Regular'] = entry.value;
-        case 'student':
-          fares['Student'] = entry.value;
-        case 'senior':
-          fares['Senior'] = entry.value;
-        case 'pwd':
-          fares['PWD'] = entry.value;
+    final hasPerLegQuotes =
+        apiRoute.rides.isNotEmpty &&
+        apiRoute.rides.every((ride) => ride.fareQuote != null);
+    if (hasPerLegQuotes) {
+      const passengers = {
+        'regular': 'Regular',
+        'student': 'Student',
+        'senior': 'Senior',
+        'pwd': 'PWD',
+      };
+      for (final entry in passengers.entries) {
+        final legFares = [
+          for (final ride in apiRoute.rides)
+            ride.fareQuote!.faresByPassenger[entry.key],
+        ];
+        final knownFares = legFares.whereType<double>().toList();
+        if (knownFares.length == apiRoute.rides.length) {
+          fares[entry.value] = knownFares.fold<double>(
+            0,
+            (total, fare) => total + fare,
+          );
+        }
       }
-    }
-    if (!fares.containsKey('Regular') && apiRoute.totalFare != null) {
-      fares['Regular'] = apiRoute.totalFare!;
     }
     final legs = <Segment>[
       for (final ride in apiRoute.rides)
@@ -671,14 +771,13 @@ class QuickRouteState extends ChangeNotifier {
               ? ride.route.shortName
               : ride.route.longName,
           estimatedMinutes: 0,
-          fare: apiRoute.totalFare ?? 0,
+          fare: ride.fareQuote?.faresByPassenger['regular'] ?? 0,
+          fareQuote: _fareQuoteFromApi(ride.fareQuote),
+          fareAvailable: ride.fareQuote?.faresByPassenger.isNotEmpty ?? false,
           originPlace: _placeFromTransitStop(ride.boardingStop),
           destinationPlace: _placeFromTransitStop(ride.alightingStop),
           stops: ride.stopCount,
-          geometry: [
-            ride.boardingStop.location,
-            ride.alightingStop.location,
-          ],
+          geometry: [ride.boardingStop.location, ride.alightingStop.location],
           routeName: ride.route.shortName,
           startName: ride.boardingStop.name,
           endName: ride.alightingStop.name,
@@ -688,20 +787,18 @@ class QuickRouteState extends ChangeNotifier {
     final source = '${plan.dataSource} • ${plan.feedVintage}';
     return RouteOption(
       id: apiRoute.id,
-      label: 'Backend API',
+      label: 'Backend API · Route ${index + 1}',
       title: apiRoute.title,
       legs: List.unmodifiable(legs),
       estimatedMinutes: apiRoute.estimatedMinutes ?? 0,
-      totalFare: apiRoute.totalFare ?? 0,
+      totalFare: fares['Regular'] ?? 0,
       transfers: apiRoute.transfers,
       walkingDistance: apiRoute.walkingDistanceMeters,
-      isRecommended: index == 0,
-      tags: const {'Backend API', 'Estimate'},
+      isRecommended: false,
+      tags: const {'Backend API'},
       originPlace: origin,
       destinationPlace: destination,
-      geometry: [
-        for (final leg in legs) ...leg.path,
-      ],
+      geometry: [for (final leg in legs) ...leg.path],
       faresByPassengerType: fares,
       dataSource: '$source • ${plan.disclaimer}',
       durationAvailable: apiRoute.estimatedMinutes != null,
@@ -715,6 +812,21 @@ class QuickRouteState extends ChangeNotifier {
     type: PlaceType.stop,
     location: stop.location,
   );
+
+  FareQuote? _fareQuoteFromApi(TransitApiFareQuote? quote) {
+    if (quote == null) return null;
+    final fares = quote.faresByPassenger;
+    if (fares.isEmpty) return null;
+    return FareQuote(
+      regular: fares['regular'],
+      student: fares['student'],
+      senior: fares['senior'],
+      pwd: fares['pwd'],
+      source: quote.source ?? 'Fare source unavailable',
+      effectiveDate: quote.effectiveDate,
+      note: quote.note ?? 'Fare unavailable for this mode or stop pair.',
+    );
+  }
 
   Future<void> _loadTransitData() async {
     try {

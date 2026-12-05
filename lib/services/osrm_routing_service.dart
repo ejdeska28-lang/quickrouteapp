@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
@@ -61,12 +60,7 @@ class OsrmRoutingService implements RouteGeometryService {
   final Map<String, OsrmRouteResult> _cache = {};
 
   static Uri _configuredUri(String key, String dartDefine, String fallback) {
-    final envValue = dotenv.isInitialized ? dotenv.env[key]?.trim() : null;
-    final value = envValue != null && envValue.isNotEmpty
-        ? envValue
-        : dartDefine.isNotEmpty
-        ? dartDefine
-        : fallback;
+    final value = dartDefine.isNotEmpty ? dartDefine : fallback;
     final uri = Uri.tryParse(value);
     if (uri == null ||
         !uri.hasScheme ||
