@@ -27,7 +27,7 @@ abstract final class MapConfig {
   );
   static String get tileUrlTemplate => _tileUrlOverride.isNotEmpty
       ? _tileUrlOverride
-      : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
+      : 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=cb1_4cq6_1_f6ab62f4a4ac2f3bf2d02649';
 
   static const tileSubdomains = ['a', 'b', 'c', 'd'];
   static const userAgentPackageName = 'org.quickroute.eacmanila';
