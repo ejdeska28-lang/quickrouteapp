@@ -2,10 +2,15 @@ services:
   - type: web
     name: quickroute-transit-api
     runtime: python
-    rootDir: backend
-    buildCommand: python -m pip install -r requirements.txt
-    startCommand: python app/main.py
+    plan: free
+    region: singapore
+    buildCommand: python -m pip install -r backend/requirements.txt
+    startCommand: python backend/app/main.py
     healthCheckPath: /health
     envVars:
       - key: QUICKROUTE_ENV
         value: production
+      - key: QUICKROUTE_CORS_ORIGINS
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.12.3
