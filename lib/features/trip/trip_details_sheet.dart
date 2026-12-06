@@ -289,8 +289,7 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
           ),
         if (state.selectedRoute.segments.any(
           (segment) =>
-              segment.transportMode != 'Walk' &&
-              segment.geometryIsApproximate,
+              segment.transportMode != 'Walk' && segment.geometryIsApproximate,
         ))
           const Text(
             'Dashed transit lines are approximate; this GTFS route has no usable shape data.',
@@ -589,7 +588,6 @@ class RouteDetailView extends StatelessWidget {
     final route = state.selectedRoute;
     final ranking = _primaryRanking(route.tags);
     final selectedFare = route.fareForPassenger(state.passengerType);
-    final regularFare = route.fareForPassenger('Regular');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -658,13 +656,6 @@ class RouteDetailView extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text(
                     '${state.passengerType} fare: ${_formatFare(selectedFare)}',
-                    style: const TextStyle(
-                      color: Color(0xFF5C4C46),
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    'Regular fare: ${_formatFare(regularFare)}',
                     style: const TextStyle(
                       color: Color(0xFF5C4C46),
                       fontWeight: FontWeight.w700,

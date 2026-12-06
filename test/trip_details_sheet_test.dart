@@ -74,10 +74,25 @@ void main() {
       ..setDestinationPlace(destination);
 
     expect(state.routes, isEmpty);
-    await state.setDepartureChoice('Depart at 8:00 AM');
+    final selectedDeparture = DateTime(2026, 12, 7, 8);
+    await state.setDepartureTime(selectedDeparture);
 
     expect(state.routes, isNotEmpty);
-    expect(state.selectedRoute.departureTime, DateTime(2026, 12, 6, 8));
+    expect(state.selectedDepartureTime, selectedDeparture);
+    expect(state.selectedRoute.departureTime, selectedDeparture);
+    expect(state.departureChoice, 'Dec 7 · 8:00 AM');
+
+    final restoredState = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 12, 6, 0, 41),
+    );
+    await restoredState.transitDataReady;
+    expect(restoredState.selectedDepartureTime, selectedDeparture);
+    expect(restoredState.departureChoice, 'Dec 7 · 8:00 AM');
+    restoredState.dispose();
+
+    await state.setDepartureTime(DateTime(2027, 12, 7, 8));
+    expect(state.departureChoice, 'Dec 7, 2027 · 8:00 AM');
   });
 
   test('recentring home map preserves the selected trip endpoints', () async {
@@ -256,6 +271,17 @@ void main() {
       find.widgetWithText(FilledButton, 'Find routes'),
     );
     expect(findRoutes.onPressed, isNotNull);
+
+    await tester.tap(find.text('Leave now'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Choose date & time'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
   });
 
   testWidgets('From suggestion selects and map stays interactive', (
@@ -554,6 +580,13 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Student'), findsWidgets);
+    expect(find.text('Regular fare: ₱14.00'), findsNothing);
+
+    await state.setPassengerType('Regular');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(state.passengerType, 'Regular');
+    expect(find.text('Regular fare: ₱14.00'), findsOneWidget);
   });
 
   testWidgets('inline search selects a keyboard-highlighted suggestion', (

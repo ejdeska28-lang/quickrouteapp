@@ -118,6 +118,7 @@ class QuickRouteState extends ChangeNotifier {
   String _navigationAlerts = 'Voice';
   bool _routeListView = false;
   String _departureChoice = 'Leave now';
+  DateTime? _selectedDepartureTime;
   int? _selectedLegIndex;
   int _navigationStepIndex = 0;
   bool _isNavigating = false;
@@ -157,6 +158,7 @@ class QuickRouteState extends ChangeNotifier {
   String get navigationAlerts => _navigationAlerts;
   bool get routeListView => _routeListView;
   String get departureChoice => _departureChoice;
+  DateTime? get selectedDepartureTime => _selectedDepartureTime;
   bool get isNavigating => _isNavigating;
   bool get isRouteGeometryLoading => _isRouteGeometryLoading;
   String? get routeGeometryNotice => _routeGeometryNotice;
@@ -220,7 +222,28 @@ class QuickRouteState extends ChangeNotifier {
     _stepFreeRoutes = prefs.getBool(_stepFreeRoutesKey) ?? false;
     _navigationAlerts = prefs.getString(_navigationAlertsKey) ?? 'Voice';
     _routeListView = prefs.getBool(_routeListViewKey) ?? false;
-    _departureChoice = prefs.getString(_departureKey) ?? 'Leave now';
+    final storedDeparture = prefs.getString(_departureKey) ?? 'Leave now';
+    if (storedDeparture == 'Leave now') {
+      _departureChoice = storedDeparture;
+      _selectedDepartureTime = null;
+    } else {
+      final parsedDeparture = DateTime.tryParse(storedDeparture);
+      if (parsedDeparture != null) {
+        _setDepartureDisplay(parsedDeparture);
+      } else {
+        final legacyTime = RegExp(
+          r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
+          caseSensitive: false,
+        ).firstMatch(storedDeparture);
+        if (legacyTime == null) {
+          _departureChoice = 'Leave now';
+          _selectedDepartureTime = null;
+        } else {
+          final now = _clock();
+          _setDepartureDisplay(_dateTimeForClock(now, legacyTime));
+        }
+      }
+    }
     final savedIds = prefs.getStringList(_savedPlacesKey);
     final recentIds = prefs.getStringList(_recentPlacesKey);
     if (savedIds != null) {
@@ -918,18 +941,41 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   DateTime _departureTimeForChoice() {
-    final now = _clock();
-    final match = RegExp(
-      r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
-      caseSensitive: false,
-    ).firstMatch(_departureChoice.trim());
-    if (match == null) return now;
+    return _selectedDepartureTime ?? _clock();
+  }
+
+  DateTime _dateTimeForClock(DateTime date, RegExpMatch match) {
     var hour = int.parse(match.group(1)!);
     final minute = int.parse(match.group(2)!);
     final isPm = match.group(3)!.toUpperCase() == 'PM';
     if (hour == 12) hour = 0;
     if (isPm) hour += 12;
-    return DateTime(now.year, now.month, now.day, hour, minute);
+    return DateTime(date.year, date.month, date.day, hour, minute);
+  }
+
+  void _setDepartureDisplay(DateTime departure) {
+    _selectedDepartureTime = departure;
+    final month = const [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ][departure.month - 1];
+    final hour12 = departure.hour % 12 == 0 ? 12 : departure.hour % 12;
+    final minute = departure.minute.toString().padLeft(2, '0');
+    final period = departure.hour < 12 ? 'AM' : 'PM';
+    final date = departure.year == _clock().year
+        ? '$month ${departure.day}'
+        : '$month ${departure.day}, ${departure.year}';
+    _departureChoice = '$date · $hour12:$minute $period';
   }
 
   String _routeSignature(DemoRoute route) {
@@ -999,10 +1045,34 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   Future<void> setDepartureChoice(String value) async {
-    _departureChoice = value;
+    if (value == 'Leave now') {
+      _selectedDepartureTime = null;
+      _departureChoice = value;
+    } else {
+      final match = RegExp(
+        r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
+        caseSensitive: false,
+      ).firstMatch(value.trim());
+      if (match == null) {
+        throw ArgumentError.value(value, 'value', 'Invalid departure time.');
+      }
+      final departure = _dateTimeForClock(_clock(), match);
+      _setDepartureDisplay(departure);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_departureKey, departure.toIso8601String());
+      _updateRoutes();
+      return;
+    }
     _updateRoutes();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_departureKey, value);
+  }
+
+  Future<void> setDepartureTime(DateTime value) async {
+    _setDepartureDisplay(value);
+    _updateRoutes();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_departureKey, value.toIso8601String());
   }
 
   Future<void> setMaximumWalkingDistance(double value) async {

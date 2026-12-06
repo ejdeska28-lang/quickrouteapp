@@ -382,14 +382,44 @@ class _LocationPanel extends StatelessWidget {
         const SizedBox(height: 8),
         PopupMenuButton<String>(
           onSelected: (value) async {
-            if (value == 'Choose time') {
+            if (value == 'Choose date & time') {
+              final now = DateTime.now();
+              final selected = state.selectedDepartureTime;
+              final firstDate = DateTime(now.year, now.month, now.day);
+              final latestDate = DateTime(2035, 12, 31);
+              final initialDate = selected == null
+                  ? firstDate
+                  : selected.isBefore(firstDate)
+                  ? firstDate
+                  : selected.isAfter(latestDate)
+                  ? latestDate
+                  : selected;
+              final date = await showDatePicker(
+                context: context,
+                initialDate: initialDate,
+                firstDate: firstDate,
+                lastDate: latestDate,
+              );
+              if (!context.mounted || date == null) return;
               final time = await showTimePicker(
                 context: context,
-                initialTime: TimeOfDay.now(),
+                initialTime:
+                    selected == null ||
+                        selected.year != date.year ||
+                        selected.month != date.month ||
+                        selected.day != date.day
+                    ? TimeOfDay.now()
+                    : TimeOfDay.fromDateTime(selected),
               );
               if (!context.mounted || time == null) return;
-              await state.setDepartureChoice(
-                'Depart at ${time.format(context)}',
+              await state.setDepartureTime(
+                DateTime(
+                  date.year,
+                  date.month,
+                  date.day,
+                  time.hour,
+                  time.minute,
+                ),
               );
             } else {
               await state.setDepartureChoice(value);
@@ -397,7 +427,10 @@ class _LocationPanel extends StatelessWidget {
           },
           itemBuilder: (context) => const [
             PopupMenuItem(value: 'Leave now', child: Text('Leave now')),
-            PopupMenuItem(value: 'Choose time', child: Text('Choose a time')),
+            PopupMenuItem(
+              value: 'Choose date & time',
+              child: Text('Choose date & time'),
+            ),
           ],
           child: Container(
             constraints: const BoxConstraints(minHeight: 44),

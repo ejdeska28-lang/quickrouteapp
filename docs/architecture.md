@@ -157,8 +157,8 @@ walking access/egress geometry.
 The planner filters trips by the selected date's GTFS service calendar and
 frequency window. It estimates in-vehicle time from stop-time intervals and
 waiting time from half the active headway or the next scheduled departure,
-advancing the estimate across transfers. The displayed departure is the
-rider's selected leave time, not a live timetable. The source feed is Sakay.ph
+advancing the estimate across transfers. Riders can select a date and time;
+the displayed departure is not a live timetable. The source feed is Sakay.ph
 / DOTC data from approximately 2013–15; its calendar dates were extended during
 feed preparation and do not mean those services are currently operating.
 Routes, schedules, durations, headways, and fares are estimates and may be

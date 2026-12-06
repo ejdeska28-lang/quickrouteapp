@@ -153,6 +153,12 @@ class TransitData:
         self.routes = routes
         self.rides_by_origin = rides_by_origin
         self.calendars = calendars or {}
+        self._rides_by_endpoints: dict[tuple[str, str], list[Ride]] = defaultdict(list)
+        for origin_id, rides in rides_by_origin.items():
+            for ride in rides:
+                self._rides_by_endpoints[(origin_id, ride.stops[-1].id)].append(
+                    ride
+                )
 
     @classmethod
     def from_csv_strings(
@@ -293,41 +299,56 @@ class TransitData:
             float,
             list[dict[str, object]],
         ] | None = None
-        for origin_stop, origin_distance in origin_candidates:
-            if origin_distance > max_snap_distance_meters:
+        candidate_pairs = [
+            (origin_stop, origin_distance, destination_stop, destination_distance)
+            for origin_stop, origin_distance in origin_candidates
+            if origin_distance <= max_snap_distance_meters
+            for destination_stop, destination_distance in destination_candidates
+            if destination_distance <= max_snap_distance_meters
+            and origin_stop.id != destination_stop.id
+        ]
+        candidate_pairs.sort(
+            key=lambda pair: (
+                pair[1] + pair[3],
+                pair[0].id,
+                pair[2].id,
+            )
+        )
+        for (
+            origin_stop,
+            origin_distance,
+            destination_stop,
+            destination_distance,
+        ) in candidate_pairs:
+            snap_distance = origin_distance + destination_distance
+            if best is not None and snap_distance > best[0][0]:
+                break
+            itineraries = self.plan_stop_ids(
+                origin_stop.id, destination_stop.id, max_results, departure_time
+            )
+            if not itineraries:
                 continue
-            for destination_stop, destination_distance in destination_candidates:
-                if (
-                    destination_distance > max_snap_distance_meters
-                    or origin_stop.id == destination_stop.id
-                ):
-                    continue
-                itineraries = self.plan_stop_ids(
-                    origin_stop.id, destination_stop.id, max_results, departure_time
+            transfers = min(int(route["transfers"]) for route in itineraries)
+            stop_count = min(
+                sum(int(ride["stop_count"]) for ride in route["rides"])
+                for route in itineraries
+            )
+            score = (
+                snap_distance,
+                transfers,
+                stop_count,
+                origin_stop.id,
+                destination_stop.id,
+            )
+            if best is None or score < best[0]:
+                best = (
+                    score,
+                    origin_stop,
+                    destination_stop,
+                    origin_distance,
+                    destination_distance,
+                    itineraries,
                 )
-                if not itineraries:
-                    continue
-                transfers = min(int(route["transfers"]) for route in itineraries)
-                stop_count = min(
-                    sum(int(ride["stop_count"]) for ride in route["rides"])
-                    for route in itineraries
-                )
-                score = (
-                    origin_distance + destination_distance,
-                    transfers,
-                    stop_count,
-                    origin_stop.id,
-                    destination_stop.id,
-                )
-                if best is None or score < best[0]:
-                    best = (
-                        score,
-                        origin_stop,
-                        destination_stop,
-                        origin_distance,
-                        destination_distance,
-                        itineraries,
-                    )
         if best is not None:
             return best[1], best[2], best[3], best[4], best[5]
 
@@ -369,13 +390,14 @@ class TransitData:
             if first_ride.stops[-1].id == destination_stop_id:
                 add_candidate((first_ride,))
                 continue
-            for next_ride in self.rides_by_origin.get(first_ride.stops[-1].id, []):
+            for next_ride in self._rides_by_endpoints.get(
+                (first_ride.stops[-1].id, destination_stop_id), []
+            ):
                 transfer_departure = departure_time + timedelta(
                     minutes=(first_estimate[0] or 0) + first_estimate[1]
                 )
                 if (
-                    next_ride.stops[-1].id == destination_stop_id
-                    and next_ride.route.id != first_ride.route.id
+                    next_ride.route.id != first_ride.route.id
                     and next_ride.estimate(transfer_departure, self.calendars)
                     is not None
                 ):
