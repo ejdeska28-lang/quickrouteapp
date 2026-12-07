@@ -177,6 +177,7 @@ void main() {
     await _waitForApi(state);
 
     final route = state.selectedRoute;
+    expect(route.title, 'LRT-1 + Jeepney J1');
     expect(route.fareForPassenger('Regular'), 25);
     expect(route.fareForPassenger('Student'), 20);
     expect(route.legs.map((leg) => leg.fareForPassenger('Regular')), [10, 15]);

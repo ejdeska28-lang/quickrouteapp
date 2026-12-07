@@ -856,7 +856,7 @@ class QuickRouteState extends ChangeNotifier {
     return RouteOption(
       id: apiRoute.id,
       label: 'Backend API · Route ${index + 1}',
-      title: apiRoute.title,
+      title: _displayApiRouteTitle(legs, apiRoute.title),
       legs: List.unmodifiable(legs),
       estimatedMinutes: apiRoute.estimatedMinutes ?? 0,
       totalFare: fares['Regular'] ?? 0,
@@ -871,6 +871,28 @@ class QuickRouteState extends ChangeNotifier {
       dataSource: '$source • ${plan.disclaimer}',
       durationAvailable: apiRoute.estimatedMinutes != null,
     );
+  }
+
+  String _displayApiRouteTitle(List<Segment> legs, String fallback) {
+    final transitLegs = legs.where((leg) => leg.transportMode != 'Walk');
+    if (transitLegs.isEmpty) return fallback;
+    return transitLegs
+        .map((leg) {
+          final mode = leg.transportMode.trim();
+          final routeName = leg.routeName.trim();
+          final modeKey = mode.toLowerCase().replaceAll(
+            RegExp(r'[^a-z0-9]'),
+            '',
+          );
+          final routeKey = routeName.toLowerCase().replaceAll(
+            RegExp(r'[^a-z0-9]'),
+            '',
+          );
+          return routeName.isEmpty || routeKey == modeKey
+              ? mode
+              : '$mode $routeName';
+        })
+        .join(' + ');
   }
 
   Place _placeFromTransitStop(TransitStop stop) => Place(

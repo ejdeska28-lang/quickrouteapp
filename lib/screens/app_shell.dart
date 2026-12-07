@@ -116,9 +116,9 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
         : 0.0;
     final bottomPanelFraction = planner && !pinMode
         ? phone
-              ? 0.70
+              ? 0.40
               : layout == QuickRouteLayout.tablet
-              ? 0.56
+              ? 0.42
               : 0.0
         : 0.0;
 

@@ -156,7 +156,13 @@ void main() {
               child: SizedBox(
                 width: 260,
                 height: 800,
-                child: const TripDetailsSheet(docked: true),
+                child: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(260, 800),
+                    textScaler: TextScaler.linear(1.5),
+                  ),
+                  child: const TripDetailsSheet(docked: true),
+                ),
               ),
             ),
           ),
@@ -166,6 +172,57 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Jeepney'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tablet trip sheet opens at a useful snap height', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(987, 768);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(home: Scaffold(body: TripDetailsSheet())),
+      ),
+    );
+    await tester.pump();
+
+    final sheet = tester.widget<DraggableScrollableSheet>(
+      find.byType(DraggableScrollableSheet),
+    );
+    expect(sheet.initialChildSize, 0.68);
+    expect(sheet.maxChildSize, 0.96);
     expect(tester.takeException(), isNull);
   });
 }

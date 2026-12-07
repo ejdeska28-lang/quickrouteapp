@@ -31,8 +31,9 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
   Widget build(BuildContext context) {
     final state = QuickRouteScope.of(context);
     final width = MediaQuery.sizeOf(context).width;
+    final tabletSheet = !widget.docked && width >= 700;
     final panel = !widget.docked && width < 1200
-        ? _buildPhoneSheet(state)
+        ? _buildPhoneSheet(state, tablet: tabletSheet)
         : _buildDockedPanel(state);
     return Focus(
       autofocus: state.showRouteDetails,
@@ -49,55 +50,72 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     );
   }
 
-  Widget _buildPhoneSheet(QuickRouteState state) => DraggableScrollableSheet(
-    initialChildSize: state.hasActiveTrip ? 0.50 : 0.30,
-    minChildSize: 0.18,
-    maxChildSize: state.hasActiveTrip ? 0.92 : 0.55,
-    snap: !state.reduceMotion,
-    snapSizes: state.reduceMotion
-        ? null
-        : state.hasActiveTrip
-        ? const [0.18, 0.50, 0.92]
-        : const [0.18, 0.30, 0.55],
-    builder: (context, scrollController) => AnimatedBuilder(
-      animation: state,
-      builder: (context, _) => Material(
-        elevation: 8,
-        color: const Color(0xFFFFF9F0),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            _panelHeader(mobile: true),
-            const Divider(height: 1, thickness: 1),
-            Expanded(
-              child: CustomScrollView(
-                controller: scrollController,
-                slivers: [
-                  if (state.hasActiveTrip) ...[
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      sliver: SliverToBoxAdapter(
-                        child: _selectedSection(state),
-                      ),
-                    ),
-                  ] else
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        child: _noTripContent(state),
-                      ),
-                    ),
-                ],
-              ),
+  Widget _buildPhoneSheet(QuickRouteState state, {required bool tablet}) =>
+      DraggableScrollableSheet(
+        initialChildSize: state.hasActiveTrip
+            ? tablet
+                  ? 0.68
+                  : 0.50
+            : tablet
+            ? 0.42
+            : 0.30,
+        minChildSize: tablet ? 0.24 : 0.18,
+        maxChildSize: tablet
+            ? state.hasActiveTrip
+                  ? 0.96
+                  : 0.80
+            : state.hasActiveTrip
+            ? 0.92
+            : 0.55,
+        snap: !state.reduceMotion,
+        snapSizes: state.reduceMotion
+            ? null
+            : tablet
+            ? state.hasActiveTrip
+                  ? const [0.24, 0.68, 0.96]
+                  : const [0.24, 0.42, 0.80]
+            : state.hasActiveTrip
+            ? const [0.18, 0.50, 0.92]
+            : const [0.18, 0.30, 0.55],
+        builder: (context, scrollController) => AnimatedBuilder(
+          animation: state,
+          builder: (context, _) => Material(
+            elevation: 8,
+            color: const Color(0xFFFFF9F0),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                _panelHeader(mobile: true),
+                const Divider(height: 1, thickness: 1),
+                Expanded(
+                  child: CustomScrollView(
+                    controller: scrollController,
+                    slivers: [
+                      if (state.hasActiveTrip) ...[
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                          sliver: SliverToBoxAdapter(
+                            child: _selectedSection(state),
+                          ),
+                        ),
+                      ] else
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                            child: _noTripContent(state),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (state.hasActiveTrip && state.showRouteDetails)
+                  _StickySaveFooter(state: state),
+              ],
             ),
-            if (state.hasActiveTrip && state.showRouteDetails)
-              _StickySaveFooter(state: state),
-          ],
+          ),
         ),
-      ),
-    ),
-  );
+      );
 
   Widget _buildDockedPanel(QuickRouteState state) => AnimatedBuilder(
     animation: state,
@@ -283,9 +301,14 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
             ),
           ),
         if (state.selectedRoute.dataSource case final source?)
-          Text(
-            source,
-            style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
+          Tooltip(
+            message: source,
+            child: Text(
+              source,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
+            ),
           ),
         if (state.selectedRoute.segments.any(
           (segment) =>
@@ -621,9 +644,11 @@ class RouteDetailView extends StatelessWidget {
         Semantics(
           header: true,
           label: route.durationAvailable
-              ? '$ranking route. ${route.totalMinutes} minutes. '
+              ? '${_routeDisplayTitle(route)}, $ranking route. '
+                    '${route.totalMinutes} minutes. '
                     'Arrive ${route.arrivalTimeLabel}.'
-              : '$ranking route. Travel duration and arrival time unavailable.',
+              : '${_routeDisplayTitle(route)}, $ranking route. '
+                    'Travel duration and arrival time unavailable.',
           child: Card(
             color: const Color(0xFFF8E9EB),
             child: Padding(
@@ -634,7 +659,7 @@ class RouteDetailView extends StatelessWidget {
                   _RouteStrategyBadge(ranking),
                   const SizedBox(height: 10),
                   Text(
-                    '${route.title} · '
+                    '${_routeDisplayTitle(route)} · '
                     '${(route.distanceMeters / 1000).toStringAsFixed(1)} km',
                     style: const TextStyle(
                       color: Color(0xFF35252A),
@@ -727,7 +752,8 @@ class _RouteOptionCard extends StatelessWidget {
       selected: selected,
       button: true,
       label:
-          '$accessibleRankings. ${selected ? 'Selected. ' : ''}'
+          '${_routeDisplayTitle(route)}. $accessibleRankings. '
+          '${selected ? 'Selected. ' : ''}'
           '${route.durationAvailable ? '${route.totalMinutes} minutes' : 'duration unavailable'}, fare $fareLabel, '
           '${route.durationAvailable ? 'arrive ${route.arrivalTimeLabel}' : 'arrival time unavailable'}, '
           '${route.transfers} transfers.',
@@ -788,7 +814,7 @@ class _RouteOptionCard extends StatelessWidget {
                 ),
               ),
               Text(
-                route.title,
+                _routeDisplayTitle(route),
                 style: TextStyle(
                   color: selected
                       ? const Color(0xFF7A1226)
@@ -954,9 +980,7 @@ class FareComparison extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          leg.routeName == leg.direction
-                              ? leg.transportMode
-                              : '${leg.transportMode} · ${leg.routeName}',
+                          _segmentDisplayName(leg),
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                         Text(
@@ -1300,8 +1324,7 @@ class _TimelineSegmentRow extends StatelessWidget {
 
   bool get _isWalking => segment.transportMode == 'Walk';
 
-  String get _line1 =>
-      _isWalking ? '' : '${segment.transportMode} · ${segment.routeName}';
+  String get _line1 => _isWalking ? '' : _segmentDisplayName(segment);
 
   String get _line2 {
     final duration = segment.durationAvailable
@@ -1573,6 +1596,30 @@ String _transportLabel(String mode) => switch (mode) {
   'E-jeep' => 'E-jeep',
   _ => mode,
 };
+
+String _routeDisplayTitle(RouteOption route) {
+  final transitLegs = route.segments.where(
+    (segment) => segment.transportMode != 'Walk',
+  );
+  if (transitLegs.isEmpty) return route.title;
+  return transitLegs
+      .map((segment) => _segmentDisplayName(segment, separator: ' '))
+      .join(' + ');
+}
+
+String _segmentDisplayName(Segment segment, {String separator = ' · '}) {
+  final mode = _transportLabel(segment.transportMode);
+  final routeName = segment.routeName.trim();
+  if (mode == 'Walk' ||
+      routeName.isEmpty ||
+      _routeNameKey(routeName) == _routeNameKey(mode)) {
+    return mode;
+  }
+  return '$mode$separator$routeName';
+}
+
+String _routeNameKey(String value) =>
+    value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
 IconData _transportIcon(String mode) => switch (mode) {
   'Walk' => Icons.directions_walk,

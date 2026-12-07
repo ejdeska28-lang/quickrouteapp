@@ -4,13 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:quickroute/core/map_config.dart';
 import 'package:quickroute/main.dart';
-import 'package:quickroute/screens/map_screen.dart';
+import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
+import 'package:quickroute/screens/map_screen.dart';
+import 'package:quickroute/core/trip_state.dart';
 import 'package:quickroute/data/mock_places.dart';
 import 'package:quickroute/services/current_location_service.dart';
-import 'package:quickroute/core/trip_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fixture_gtfs_planner.dart';
 import 'support/fake_route_geometry_service.dart';
 
 void main() {
@@ -67,6 +69,76 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byTooltip('Settings'), findsOneWidget);
+  });
+
+  testWidgets('route camera fit keeps both selected endpoints visible', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    final origin = Place(
+      id: 'origin',
+      name: 'North Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.56, 120.98),
+    );
+    final destination = Place(
+      id: 'destination',
+      name: 'South Terminal',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: const LatLng(14.57, 120.98),
+    );
+    state
+      ..setOriginPlace(origin)
+      ..setDestinationPlace(destination);
+    final controller = MapController();
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: QuickRouteMapScreen(
+              showNavigationChrome: false,
+              mapController: controller,
+              leftPanelWidth: 280,
+              rightPanelWidth: 360,
+              bottomPanelFraction: 0.42,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final bounds = controller.camera.visibleBounds;
+    for (final point in [origin.location, destination.location]) {
+      expect(
+        point.latitude,
+        inInclusiveRange(bounds.southWest.latitude, bounds.northEast.latitude),
+      );
+      expect(
+        point.longitude,
+        inInclusiveRange(
+          bounds.southWest.longitude,
+          bounds.northEast.longitude,
+        ),
+      );
+    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('shows current location and recenters the map', (tester) async {
@@ -137,6 +209,11 @@ void main() {
 
   testWidgets('route pins expose change and remove actions', (tester) async {
     SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );

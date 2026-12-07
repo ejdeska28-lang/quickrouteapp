@@ -77,6 +77,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   int _lastNavigationStepIndex = 0;
   bool _lastHasActiveTrip = false;
   bool _lastIsNavigating = false;
+  Size? _lastViewportSize;
   final FocusNode _mapFocusNode = FocusNode(debugLabel: 'QuickRoute map');
 
   CurrentLocationService get _locationService =>
@@ -519,6 +520,10 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final viewportSize = MediaQuery.sizeOf(context);
+    final viewportChanged =
+        _lastViewportSize != null && _lastViewportSize != viewportSize;
+    _lastViewportSize = viewportSize;
     final state = QuickRouteScope.of(context);
     if (!identical(_observedTripState, state)) {
       _observedTripState?.removeListener(_onTripStateChanged);
@@ -531,6 +536,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
       _lastHasActiveTrip = state.hasActiveTrip;
       _lastIsNavigating = state.isNavigating;
       _showTripDetails = state.hasActiveTrip;
+    }
+    if (viewportChanged) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fitSelectedRoute());
     }
   }
 
@@ -590,7 +598,11 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     if (!mounted || !_mapReady || !widget.cameraFitEnabled) return;
     final state = _tripState;
     final points = state.hasActiveTrip
-        ? _routePoints
+        ? <LatLng>[
+            ..._routePoints,
+            state.originPlace!.location,
+            state.destinationPlace!.location,
+          ]
         : state.hasPlannedTrip
         ? [state.originPlace!.location, state.destinationPlace!.location]
         : const <LatLng>[];
@@ -600,7 +612,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     final isPhone = layoutWidth < 700;
     final panelAwarePadding = EdgeInsets.only(
       left: widget.leftPanelWidth + 20,
-      top: widget.showHomeContent ? 84 : 64,
+      top: widget.showHomeContent ? 84 : 88,
       right: widget.rightPanelWidth + 20,
       bottom: widget.bottomPanelFraction > 0
           ? size.height * widget.bottomPanelFraction
