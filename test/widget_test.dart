@@ -53,6 +53,22 @@ void main() {
     expect(markerLayer.markers, isA<List<Marker>>());
   });
 
+  testWidgets('navigation rail adapts to short browser windows', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(987, 264);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const QuickRouteApp());
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byTooltip('Settings'), findsOneWidget);
+  });
+
   testWidgets('shows current location and recenters the map', (tester) async {
     const location = LatLng(14.5901, 120.9912);
     final service = _FakeCurrentLocationService(

@@ -267,22 +267,35 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
     ],
   );
 
-  Widget _buildDesktopLayout(QuickRouteState state) => Row(
-    children: [
-      SizedBox(width: 280, child: _buildLocationPanel(state, compact: false)),
-      const Expanded(child: IgnorePointer(child: SizedBox.expand())),
-      SizedBox(
-        width: 360,
-        child: TripDetailsSheet(
-          docked: true,
-          onEditLocation: () =>
-              selectLocation(isOrigin: state.originPlace == null),
-          onTryNearbyStops: () => selectLocation(isOrigin: true),
-          onWalkPartway: () => selectLocation(isOrigin: false),
-          onStartNavigation: _startNavigation,
-        ),
-      ),
-    ],
+  Widget _buildDesktopLayout(QuickRouteState state) => LayoutBuilder(
+    builder: (context, constraints) {
+      final locationWidth = (constraints.maxWidth * 0.22)
+          .clamp(280.0, 330.0)
+          .toDouble();
+      final detailsWidth = (constraints.maxWidth * 0.30)
+          .clamp(360.0, 440.0)
+          .toDouble();
+      return Row(
+        children: [
+          SizedBox(
+            width: locationWidth,
+            child: _buildLocationPanel(state, compact: false),
+          ),
+          const Expanded(child: IgnorePointer(child: SizedBox.expand())),
+          SizedBox(
+            width: detailsWidth,
+            child: TripDetailsSheet(
+              docked: true,
+              onEditLocation: () =>
+                  selectLocation(isOrigin: state.originPlace == null),
+              onTryNearbyStops: () => selectLocation(isOrigin: true),
+              onWalkPartway: () => selectLocation(isOrigin: false),
+              onStartNavigation: _startNavigation,
+            ),
+          ),
+        ],
+      );
+    },
   );
 }
 
@@ -381,6 +394,7 @@ class _LocationPanel extends StatelessWidget {
           ),
         const SizedBox(height: 8),
         PopupMenuButton<String>(
+          tooltip: 'Leave now is the default. Choose another time to check the schedule estimate.',
           onSelected: (value) async {
             if (value == 'Choose date & time') {
               final now = DateTime.now();
@@ -426,7 +440,10 @@ class _LocationPanel extends StatelessWidget {
             }
           },
           itemBuilder: (context) => const [
-            PopupMenuItem(value: 'Leave now', child: Text('Leave now')),
+            PopupMenuItem(
+              value: 'Leave now',
+              child: Text('Leave now · default'),
+            ),
             PopupMenuItem(
               value: 'Choose date & time',
               child: Text('Choose date & time'),
@@ -449,7 +466,7 @@ class _LocationPanel extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 const Text(
-                  'Departure',
+                  'Leave at',
                   style: TextStyle(
                     color: Color(0xFF77747A),
                     fontSize: 12,
@@ -471,6 +488,13 @@ class _LocationPanel extends StatelessWidget {
                 const Icon(Icons.expand_more, color: Color(0xFF77747A)),
               ],
             ),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.only(left: 4, top: 4),
+          child: Text(
+            'Default: leave now · schedule estimate only',
+            style: TextStyle(color: Color(0xFF5C4C46), fontSize: 11),
           ),
         ),
       ],

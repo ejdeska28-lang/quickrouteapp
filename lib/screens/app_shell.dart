@@ -158,58 +158,68 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
         ),
       );
 
-  Widget _buildRail({
-    required int selectedIndex,
-    required double width,
-    required QuickRouteLayout layout,
-  }) {
-    const extended = false;
-    const showLabels = true;
+  Widget _buildRail({required int selectedIndex, required double width}) {
+    Widget destinationItem(
+      ({int index, String label, IconData icon, IconData selectedIcon})
+      destination, {
+      required bool showLabel,
+    }) => _RailDestination(
+      label: destination.label,
+      icon: destination.icon,
+      selectedIcon: destination.selectedIcon,
+      selected: selectedIndex == destination.index,
+      extended: false,
+      showLabel: showLabel,
+      onTap: () => _selectPage(destination.index),
+    );
+
     return Container(
       width: width,
       color: const Color(0xFFFAF9F6),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-      child: Column(
-        children: [
-          Container(
-            height: 48,
-            width: 48,
-            decoration: BoxDecoration(
-              color: const Color(0xFF701C2B),
-              borderRadius: BorderRadius.circular(15),
-            ),
-            alignment: Alignment.center,
-            child: const Text(
-              'QR',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w900,
-                fontSize: 16,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxHeight < 420;
+          return Column(
+            children: [
+              Container(
+                height: 48,
+                width: 48,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF701C2B),
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                alignment: Alignment.center,
+                child: const Text(
+                  'QR',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 16,
+                  ),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          for (final destination in _destinations.take(3))
-            _RailDestination(
-              label: destination.label,
-              icon: destination.icon,
-              selectedIcon: destination.selectedIcon,
-              selected: selectedIndex == destination.index,
-              extended: extended,
-              showLabel: showLabels,
-              onTap: () => _selectPage(destination.index),
-            ),
-          const Spacer(),
-          _RailDestination(
-            label: 'Settings',
-            icon: Icons.settings_outlined,
-            selectedIcon: Icons.settings,
-            selected: selectedIndex == 3,
-            extended: extended,
-            showLabel: showLabels,
-            onTap: () => _selectPage(3),
-          ),
-        ],
+              SizedBox(height: compact ? 8 : 20),
+              if (compact)
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        for (final destination in _destinations)
+                          destinationItem(destination, showLabel: false),
+                      ],
+                    ),
+                  ),
+                )
+              else ...[
+                for (final destination in _destinations.take(3))
+                  destinationItem(destination, showLabel: true),
+                const Spacer(),
+                destinationItem(_destinations.last, showLabel: true),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -244,11 +254,8 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
                     width: railWidth,
                     child: ValueListenableBuilder<int>(
                       valueListenable: _selectedIndex,
-                      builder: (context, index, _) => _buildRail(
-                        selectedIndex: index,
-                        width: railWidth,
-                        layout: layout,
-                      ),
+                      builder: (context, index, _) =>
+                          _buildRail(selectedIndex: index, width: railWidth),
                     ),
                   ),
                 if (hasRail) const VerticalDivider(width: 1),

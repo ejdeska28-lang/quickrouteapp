@@ -4,13 +4,6 @@ import 'package:flutter/services.dart';
 import '../../core/trip_state.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
 
-const _gtfsDisclaimer =
-    'Routes come from Sakay.ph / DOTC GTFS (2013–2015) and may be outdated. '
-    'The displayed departure is your selected leave time, not a live departure. '
-    'Travel times, headway waits, and fares are estimates. No live traffic or '
-    'service status is used; verify current routes and fares with operators. '
-    'Up to 10 matches are shown; rankings compare those results only.';
-
 class TripDetailsSheet extends StatefulWidget {
   const TripDetailsSheet({
     super.key,
@@ -263,12 +256,15 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Route source: ${state.routeSource}',
-          style: const TextStyle(
-            color: Color(0xFF5C4C46),
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            'Route source: ${state.routeSource}',
+            style: const TextStyle(
+              color: Color(0xFF5C4C46),
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+            ),
           ),
         ),
         if (state.isApiRouteLoading)
@@ -279,14 +275,17 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
             style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
           ),
         if (state.apiRouteNotice case final notice?)
-          Text(
-            notice,
-            style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              notice,
+              style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
+            ),
           ),
         if (state.selectedRoute.dataSource case final source?)
           Text(
             source,
-            style: const TextStyle(color: Color(0xFF887775), fontSize: 11),
+            style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
           ),
         if (state.selectedRoute.segments.any(
           (segment) =>
@@ -294,8 +293,58 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
         ))
           const Text(
             'Dashed transit lines are approximate; this GTFS route has no usable shape data.',
-            style: TextStyle(color: Color(0xFF887775), fontSize: 11),
+            style: TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
           ),
+        if (state.hasTransitOptions) ...[
+          const SizedBox(height: 8),
+          const _DataEstimateNotice(),
+        ],
+      ],
+    ),
+  );
+}
+
+class _DataEstimateNotice extends StatelessWidget {
+  const _DataEstimateNotice();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFF1D6),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: const Color(0xFFE7C982)),
+    ),
+    child: const Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.info_outline, color: Color(0xFF704B00), size: 20),
+        SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Historical schedule estimates',
+                style: TextStyle(
+                  color: Color(0xFF503900),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              SizedBox(height: 2),
+              Text(
+                'Uses 2013–2015 GTFS, not live service or traffic. '
+                'The selected time checks the schedule; times and fares may differ.',
+                style: TextStyle(
+                  color: Color(0xFF503900),
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     ),
   );
@@ -458,13 +507,6 @@ class RouteCardList extends StatelessWidget {
               ranking: _primaryRanking(route.tags),
             ),
           ),
-        const Padding(
-          padding: EdgeInsets.only(top: 2, bottom: 8),
-          child: Text(
-            _gtfsDisclaimer,
-            style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
-          ),
-        ),
       ],
     );
   }
@@ -490,98 +532,72 @@ class _RouteModeBar extends StatelessWidget {
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
-            final durationsAvailable = segments.every(
-              (segment) => segment.durationAvailable,
-            );
-            final totalMinutes = segments.fold<int>(
-              0,
-              (total, segment) =>
-                  total +
-                  (segment.durationAvailable ? segment.durationMinutes : 0),
-            );
-            final widths = [
-              for (final segment in segments)
-                durationsAvailable
-                    ? _proportionalSegmentWidth(
-                        constraints.maxWidth,
-                        segment.durationMinutes,
-                        totalMinutes,
-                      )
-                    : _proportionalSegmentWidth(
-                        constraints.maxWidth,
-                        1,
-                        segments.length,
+            return Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final segment in segments)
+                  Semantics(
+                    container: true,
+                    label:
+                        '${segment.transportMode}, '
+                        '${segment.durationAvailable ? '${segment.durationMinutes} minutes' : 'duration unavailable'}',
+                    child: Container(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth,
+                        minHeight: 36,
                       ),
-            ];
-            final totalWidth = widths.fold<double>(
-              0,
-              (total, width) => total + width,
-            );
-            return SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SizedBox(
-                height: 36,
-                width: totalWidth,
-                child: Row(
-                  children: [
-                    for (var index = 0; index < segments.length; index++)
-                      Semantics(
-                        container: true,
-                        label:
-                            '${segments[index].transportMode}, '
-                            '${segments[index].durationAvailable ? '${segments[index].durationMinutes} minutes' : 'duration unavailable'}',
-                        child: Container(
-                          width: widths[index],
-                          height: 36,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: _modeBarColor(segments[index].transportMode),
-                            border: Border.all(color: Colors.white, width: 1),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _modeBarColor(segment.transportMode),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _transportIcon(segment.transportMode),
+                            color: Colors.white,
+                            size: 16,
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                _transportIcon(segments[index].transportMode),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              _transportLabel(segment.transportMode),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
                                 color: Colors.white,
-                                size: 15,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
                               ),
-                              const SizedBox(width: 4),
-                              Text(
-                                segments[index].durationAvailable
-                                    ? '${segments[index].durationMinutes}m'
-                                    : 'N/A',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 5),
+                          Text(
+                            segment.durationAvailable
+                                ? '${segment.durationMinutes}m'
+                                : 'N/A',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
                       ),
-                  ],
-                ),
-              ),
+                    ),
+                  ),
+              ],
             );
           },
         ),
       ],
     );
   }
-}
-
-double _proportionalSegmentWidth(
-  double availableWidth,
-  int durationMinutes,
-  int totalMinutes,
-) {
-  const minimumWidth = 72.0;
-  final proportionalWidth = totalMinutes == 0
-      ? minimumWidth
-      : availableWidth * durationMinutes / totalMinutes;
-  return proportionalWidth < minimumWidth ? minimumWidth : proportionalWidth;
 }
 
 class RouteDetailView extends StatelessWidget {
@@ -597,13 +613,6 @@ class RouteDetailView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
-          padding: EdgeInsets.only(bottom: 8),
-          child: Text(
-            _gtfsDisclaimer,
-            style: TextStyle(color: Color(0xFF77747A), fontSize: 12),
-          ),
-        ),
         TextButton.icon(
           onPressed: state.showRouteList,
           icon: const Icon(Icons.arrow_back),
@@ -1556,6 +1565,14 @@ class _TransportIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Icon(_transportIcon(mode), size: 20);
 }
+
+String _transportLabel(String mode) => switch (mode) {
+  'Walk' => 'Walk',
+  'Jeepney' || 'Traditional jeepney' => 'Jeepney',
+  'City bus (PUB)' => 'City bus',
+  'E-jeep' => 'E-jeep',
+  _ => mode,
+};
 
 IconData _transportIcon(String mode) => switch (mode) {
   'Walk' => Icons.directions_walk,

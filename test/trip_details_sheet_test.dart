@@ -819,6 +819,39 @@ J1,jeepney
     expect(selected?.id, 'eac');
   });
 
+  testWidgets('selected place hides the inactive suggestion count', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
+    final selectedPlace = mockPlaces.firstWhere((place) => place.id == 'eac');
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: InlineLocationSearchField(
+              isOrigin: true,
+              currentPlace: selectedPlace,
+              otherPlace: null,
+              onSelected: (_) {},
+              repository: MockPlaceRepository(places: mockPlaces),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('0 suggestions'), findsNothing);
+    expect(
+      find.text('OpenStreetMap Nominatim · public rate limits apply'),
+      findsNothing,
+    );
+    expect(find.byType(TextField), findsOneWidget);
+  });
+
   testWidgets('selecting an area requests a specific nearby stop', (
     tester,
   ) async {

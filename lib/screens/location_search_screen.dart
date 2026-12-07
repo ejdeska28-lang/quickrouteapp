@@ -875,15 +875,19 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
                 letterSpacing: 0.6,
               ),
             ),
-            if (query.isNotEmpty && !_loading && _error == null)
+            if (_expanded && query.isNotEmpty && !_loading && _error == null)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Semantics(
                     liveRegion: true,
-                    label: '${suggestions.length} place suggestions',
+                    label: suggestions.isEmpty
+                        ? 'No place suggestions'
+                        : '${suggestions.length} place suggestions',
                     child: Text(
-                      '${suggestions.length} suggestions',
+                      suggestions.isEmpty
+                          ? 'No places found'
+                          : '${suggestions.length} suggestions',
                       style: const TextStyle(
                         color: Color(0xFF77747A),
                         fontSize: 11,

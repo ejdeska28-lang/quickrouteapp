@@ -105,10 +105,67 @@ void main() {
       find.textContaining('fixture · Effective 2026-09-28'),
       findsOneWidget,
     );
-    expect(find.textContaining('No live traffic'), findsOneWidget);
+    expect(find.textContaining('not live service or traffic'), findsOneWidget);
     expect(
       find.text('Start · ${state.selectedRoute.originPlace!.name}'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('route leg chips fit a narrow details panel', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topRight,
+              child: SizedBox(
+                width: 260,
+                height: 800,
+                child: const TripDetailsSheet(docked: true),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Jeepney'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 }
