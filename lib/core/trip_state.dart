@@ -676,10 +676,16 @@ class QuickRouteState extends ChangeNotifier {
         _isApiRouteLoading = false;
         final hasLocalFallback = _routes.isNotEmpty;
         _apiRouteNotice = plan.routes.isEmpty
-            ? 'The transit API returned no routes.'
+            ? 'No routes were found for this trip at the selected time. The '
+                  '2013–2015 GTFS feed may have incomplete service coverage. '
+                  'Try another departure time, allow more transit modes, or '
+                  'choose nearby stops.'
             : modeCompatibleRoutes.isEmpty
-            ? 'No backend routes match your selected transit modes.'
-            : 'Backend routes exceed your maximum walking distance.';
+            ? 'Routes were found, but none match your selected transit modes. '
+                  'Try enabling more modes or choosing nearby stops.'
+            : 'Routes were found, but access or exit walking exceeds your '
+                  'maximum. Increase the walking limit in Settings or choose '
+                  'stops closer to transit.';
         if (hasLocalFallback) {
           _apiRouteNotice = '$_apiRouteNotice Showing local GTFS fallback.';
           _routeSource = 'Local GTFS fallback';

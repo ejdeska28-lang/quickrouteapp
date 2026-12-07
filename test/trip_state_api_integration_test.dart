@@ -113,6 +113,49 @@ void main() {
     expect(state.apiRouteNotice, contains('Backend unavailable'));
   });
 
+  testWidgets(
+    'empty API results explain next steps and keep recovery actions',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final emptyPlan = _unknownFarePlan()..['routes'] = <Object?>[];
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(),
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async => http.Response(jsonEncode(emptyPlan), 200),
+        ),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+
+      await tester.pumpWidget(
+        QuickRouteScope(
+          notifier: state,
+          child: const MaterialApp(
+            home: Scaffold(body: TripDetailsSheet(docked: true)),
+          ),
+        ),
+      );
+
+      state
+        ..setOriginPlace(_place('origin', 14.5664, 120.98))
+        ..setDestinationPlace(_place('destination', 14.57, 120.98));
+      await _waitForApi(state);
+      await tester.pump();
+
+      expect(state.routeSource, 'No route found');
+      expect(
+        find.textContaining('GTFS feed may have incomplete service coverage'),
+        findsOneWidget,
+      );
+      expect(find.text('Edit locations'), findsOneWidget);
+      expect(find.text('Try nearby stops'), findsOneWidget);
+      expect(find.text('Walk part of the way'), findsOneWidget);
+    },
+  );
+
   test('sums API passenger fares from the individual ride quotes', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(

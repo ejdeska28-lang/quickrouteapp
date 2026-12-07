@@ -154,12 +154,13 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
       );
     }
     if (state.apiRouteNotice != null) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Text(
-          state.apiRouteNotice!,
-          style: const TextStyle(color: Color(0xFF887775)),
-        ),
+      return _NoTripState(
+        hasPlannedTrip: true,
+        message: state.apiRouteNotice,
+        onEditLocation: widget.onEditLocation,
+        onClearTrip: state.clearTrip,
+        onTryNearbyStops: widget.onTryNearbyStops ?? widget.onEditLocation,
+        onWalkPartway: widget.onWalkPartway ?? widget.onEditLocation,
       );
     }
     if (state.hasPlannedTrip && state.isTransitDataLoading) {
@@ -307,6 +308,7 @@ class _NoTripState extends StatelessWidget {
     required this.onClearTrip,
     required this.onTryNearbyStops,
     required this.onWalkPartway,
+    this.message,
   });
 
   final bool hasPlannedTrip;
@@ -314,6 +316,7 @@ class _NoTripState extends StatelessWidget {
   final VoidCallback onClearTrip;
   final VoidCallback? onTryNearbyStops;
   final VoidCallback? onWalkPartway;
+  final String? message;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -331,10 +334,13 @@ class _NoTripState extends StatelessWidget {
       ),
       const SizedBox(height: 4),
       Text(
-        hasPlannedTrip
-            ? 'No matching transit paths were found in the bundled historic feed. '
-                  'Try nearby places or increase the walking limit in Settings.'
-            : 'Choose a starting point and destination to compare nearby transit options.',
+        message ??
+            (hasPlannedTrip
+                ? 'No matching transit paths were found in the bundled historic feed. '
+                      'Try another departure time, enable more transit modes, '
+                      'or choose nearby places. You can also increase the '
+                      'walking limit in Settings.'
+                : 'Choose a starting point and destination to compare nearby transit options.'),
         style: const TextStyle(color: Color(0xFF77747A), height: 1.4),
       ),
       if (!hasPlannedTrip) ...[
