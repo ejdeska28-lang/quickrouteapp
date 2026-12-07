@@ -75,7 +75,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -113,9 +113,9 @@ void main() {
             body: QuickRouteMapScreen(
               showNavigationChrome: false,
               mapController: controller,
-              leftPanelWidth: 280,
-              rightPanelWidth: 360,
-              bottomPanelFraction: 0.42,
+              leftPanelWidth: 400,
+              rightPanelWidth: 0,
+              bottomPanelFraction: 0,
             ),
           ),
         ),

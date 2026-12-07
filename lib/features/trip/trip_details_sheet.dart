@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../../core/trip_state.dart';
+import '../../data/mock_places.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
 
 class TripDetailsSheet extends StatefulWidget {
@@ -274,22 +276,11 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            'Route source: ${state.routeSource}',
-            style: const TextStyle(
-              color: Color(0xFF5C4C46),
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ),
         if (state.isApiRouteLoading)
           Text(
             state.hasTransitOptions
-                ? 'Checking the backend; showing available routes meanwhile.'
-                : 'Checking for backend transit routes; showing the walking option meanwhile.',
+                ? 'Refreshing available routes…'
+                : 'Checking for available transit routes…',
             style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
           ),
         if (state.apiRouteNotice case final notice?)
@@ -300,27 +291,9 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
               style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
             ),
           ),
-        if (state.selectedRoute.dataSource case final source?)
-          Tooltip(
-            message: source,
-            child: Text(
-              source,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
-            ),
-          ),
-        if (state.selectedRoute.segments.any(
-          (segment) =>
-              segment.transportMode != 'Walk' && segment.geometryIsApproximate,
-        ))
-          const Text(
-            'Dashed transit lines are approximate; this GTFS route has no usable shape data.',
-            style: TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
-          ),
         if (state.hasTransitOptions) ...[
           const SizedBox(height: 8),
-          const _DataEstimateNotice(),
+          _DataEstimateNotice(state: state),
         ],
       ],
     ),
@@ -328,46 +301,85 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
 }
 
 class _DataEstimateNotice extends StatelessWidget {
-  const _DataEstimateNotice();
+  const _DataEstimateNotice({required this.state});
+
+  final QuickRouteState state;
+
+  @override
+  Widget build(BuildContext context) => _ExpandableEstimateNotice(state: state);
+}
+
+class _ExpandableEstimateNotice extends StatefulWidget {
+  const _ExpandableEstimateNotice({required this.state});
+
+  final QuickRouteState state;
+
+  @override
+  State<_ExpandableEstimateNotice> createState() =>
+      _ExpandableEstimateNoticeState();
+}
+
+class _ExpandableEstimateNoticeState extends State<_ExpandableEstimateNotice> {
+  bool _expanded = false;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(10),
+    padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
     decoration: BoxDecoration(
-      color: const Color(0xFFFFF1D6),
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: const Color(0xFFE7C982)),
+      color: const Color(0xFFF8F3EC),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: const Color(0xFFE9E5E5)),
     ),
-    child: const Row(
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.info_outline, color: Color(0xFF704B00), size: 20),
-        SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Historical schedule estimates',
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Estimates from 2013–2015 schedules, not live service.',
                 style: TextStyle(
-                  color: Color(0xFF503900),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              SizedBox(height: 2),
-              Text(
-                'Uses 2013–2015 GTFS, not live service or traffic. '
-                'The selected time checks the schedule; times and fares may differ.',
-                style: TextStyle(
-                  color: Color(0xFF503900),
+                  color: Color(0xFF5C4C46),
                   fontSize: 12,
-                  height: 1.35,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-            ],
-          ),
+            ),
+            IconButton(
+              tooltip: _expanded ? 'Hide estimate details' : 'Why estimates?',
+              onPressed: () => setState(() => _expanded = !_expanded),
+              icon: Icon(
+                _expanded ? Icons.expand_less : Icons.info_outline,
+                size: 19,
+              ),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+            ),
+          ],
         ),
+        if (_expanded) ...[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(2, 0, 8, 8),
+            child: Text(
+              'Schedules and fares may be outdated. Travel times exclude '
+              'live arrival information and traffic conditions.',
+              style: TextStyle(
+                color: Color(0xFF5C4C46),
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+          ),
+          if (widget.state.selectedRoute.dataSource case final source?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 0, 8, 8),
+              child: Text(
+                source,
+                style: const TextStyle(color: Color(0xFF77747A), fontSize: 11),
+              ),
+            ),
+        ],
       ],
     ),
   );
@@ -486,6 +498,17 @@ class RouteCardList extends StatelessWidget {
     final routeCount = state.routes.length;
     final routeCountLabel =
         '$routeCount ${routeCount == 1 ? 'route' : 'routes'}';
+    final rankedRoutes = state.routes
+        .where((route) => _rankingLabels(route.tags).isNotEmpty)
+        .take(3)
+        .toList(growable: false);
+    final primaryRoutes = rankedRoutes.isEmpty
+        ? state.routes.take(1).toList(growable: false)
+        : rankedRoutes;
+    final primaryRouteSet = primaryRoutes.toSet();
+    final moreRoutes = state.routes
+        .where((route) => !primaryRouteSet.contains(route))
+        .toList(growable: false);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -494,7 +517,7 @@ class RouteCardList extends StatelessWidget {
           label:
               '$routeCountLabel, ${distanceKm.toStringAsFixed(1)} kilometres',
           child: Text(
-            '$routeCountLabel · ${distanceKm.toStringAsFixed(1)} km',
+            '$routeCountLabel · ${distanceKm.toStringAsFixed(1)}\u00a0km',
             style: const TextStyle(
               color: Color(0xFF35252A),
               fontSize: 17,
@@ -521,25 +544,28 @@ class RouteCardList extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        for (final route in state.routes)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _RouteOptionCard(
-              state: state,
-              route: route,
-              ranking: _primaryRanking(route.tags),
-            ),
+        for (final route in primaryRoutes) _buildRouteCard(route),
+        if (moreRoutes.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 4),
+            title: Text('More options (${moreRoutes.length})'),
+            children: [for (final route in moreRoutes) _buildRouteCard(route)],
           ),
       ],
     );
   }
+
+  Widget _buildRouteCard(DemoRoute route) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: _RouteOptionCard(state: state, route: route),
+  );
 }
 
-String _primaryRanking(Set<String> rankings) =>
-    const ['Optimal', 'Fastest', 'Cheapest'].firstWhere(
-      rankings.contains,
-      orElse: () => rankings.contains('Backend API') ? 'Backend API' : 'Route',
-    );
+List<String> _rankingLabels(Set<String> rankings) => [
+  for (final label in const ['Optimal', 'Fastest', 'Cheapest'])
+    if (rankings.contains(label)) label,
+];
 
 class _RouteModeBar extends StatelessWidget {
   const _RouteModeBar({required this.route});
@@ -548,79 +574,95 @@ class _RouteModeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final segments = route.segments;
-    if (segments.isEmpty) return const SizedBox.shrink();
+    final modeTotals = <String, _ModeBarEntry>{};
+    for (final segment in route.segments) {
+      final previous = modeTotals[segment.transportMode];
+      modeTotals[segment.transportMode] = _ModeBarEntry(
+        durationMinutes:
+            (previous?.durationMinutes ?? 0) +
+            (segment.durationAvailable ? segment.durationMinutes : 0),
+        durationAvailable:
+            (previous?.durationAvailable ?? true) && segment.durationAvailable,
+      );
+    }
+    if (modeTotals.isEmpty) return const SizedBox.shrink();
+    final totalMinutes = modeTotals.values.fold<int>(
+      0,
+      (total, entry) => total + entry.durationMinutes,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        LayoutBuilder(
-          builder: (context, constraints) {
-            return Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final segment in segments)
-                  Semantics(
-                    container: true,
-                    label:
-                        '${segment.transportMode}, '
-                        '${segment.durationAvailable ? '${segment.durationMinutes} minutes' : 'duration unavailable'}',
-                    child: Container(
-                      constraints: BoxConstraints(
-                        maxWidth: constraints.maxWidth,
-                        minHeight: 36,
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Row(
+            children: [
+              for (final entry in modeTotals.entries)
+                Expanded(
+                  flex: totalMinutes == 0 || entry.value.durationMinutes == 0
+                      ? 1
+                      : entry.value.durationMinutes,
+                  child: Container(height: 8, color: _modeBarColor(entry.key)),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 7),
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          children: [
+            for (final entry in modeTotals.entries)
+              Tooltip(
+                message:
+                    '${_transportLabel(entry.key)} · '
+                    '${entry.value.durationAvailable ? '${entry.value.durationMinutes} min' : 'duration unavailable'}',
+                child: Semantics(
+                  container: true,
+                  label:
+                      '${_transportLabel(entry.key)}, '
+                      '${entry.value.durationAvailable ? '${entry.value.durationMinutes} minutes' : 'duration unavailable'}',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _transportIcon(entry.key),
+                        color: _modeBarColor(entry.key),
+                        size: 15,
                       ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _modeBarColor(segment.transportMode),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _transportIcon(segment.transportMode),
-                            color: Colors.white,
-                            size: 16,
+                      const SizedBox(width: 3),
+                      Flexible(
+                        child: Text(
+                          '${_transportLabel(entry.key)} · '
+                          '${entry.value.durationAvailable ? '${entry.value.durationMinutes} min' : 'N/A'}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFF5C4C46),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
                           ),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              _transportLabel(segment.transportMode),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            segment.durationAvailable
-                                ? '${segment.durationMinutes}m'
-                                : 'N/A',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-              ],
-            );
-          },
+                ),
+              ),
+          ],
         ),
       ],
     );
   }
+}
+
+class _ModeBarEntry {
+  const _ModeBarEntry({
+    required this.durationMinutes,
+    required this.durationAvailable,
+  });
+
+  final int durationMinutes;
+  final bool durationAvailable;
 }
 
 class RouteDetailView extends StatelessWidget {
@@ -631,7 +673,7 @@ class RouteDetailView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final route = state.selectedRoute;
-    final ranking = _primaryRanking(route.tags);
+    final rankings = _rankingLabels(route.tags);
     final selectedFare = route.fareForPassenger(state.passengerType);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -644,10 +686,10 @@ class RouteDetailView extends StatelessWidget {
         Semantics(
           header: true,
           label: route.durationAvailable
-              ? '${_routeDisplayTitle(route)}, $ranking route. '
+              ? '${_routeDisplayTitle(route)}, ${rankings.join(', ')} route. '
                     '${route.totalMinutes} minutes. '
                     'Arrive ${route.arrivalTimeLabel}.'
-              : '${_routeDisplayTitle(route)}, $ranking route. '
+              : '${_routeDisplayTitle(route)}, ${rankings.join(', ')} route. '
                     'Travel duration and arrival time unavailable.',
           child: Card(
             color: const Color(0xFFF8E9EB),
@@ -656,49 +698,68 @@ class RouteDetailView extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _RouteStrategyBadge(ranking),
-                  const SizedBox(height: 10),
+                  if (rankings.isNotEmpty)
+                    _RouteStrategyBadge(rankings.join(' · ')),
+                  if (rankings.isNotEmpty) const SizedBox(height: 6),
                   Text(
-                    '${_routeDisplayTitle(route)} · '
-                    '${(route.distanceMeters / 1000).toStringAsFixed(1)} km',
+                    _routeDisplayTitle(route),
                     style: const TextStyle(
                       color: Color(0xFF35252A),
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
+                  if (_routeIdentifiers(route).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'Route ${_routeIdentifiers(route).join(' · ')}',
+                        style: const TextStyle(
+                          color: Color(0xFF887775),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 6),
                   Text(
                     route.durationAvailable
-                        ? 'Leave ${route.departureTimeLabel} · '
-                              '${route.totalMinutes} min · '
+                        ? '${route.totalMinutes} min · ${_formatFare(selectedFare)} · '
                               'Arrive ${route.arrivalTimeLabel}'
-                        : 'Travel duration and arrival time unavailable',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    route.headwayEstimateAvailable
-                        ? 'Includes about ${route.waitingMinutes} min estimated headway wait'
-                        : 'Headway wait unavailable in feed; not included',
+                        : 'Duration unavailable · ${_formatFare(selectedFare)} · '
+                              'Arrival unavailable',
                     style: const TextStyle(
-                      color: Color(0xFF5C4C46),
-                      fontSize: 12,
+                      color: Color(0xFF35252A),
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                  if (route.transfers > 0)
-                    const Text(
-                      'Transfer time is not included in the estimate',
-                      style: TextStyle(color: Color(0xFF5C4C46), fontSize: 12),
-                    ),
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
-                    '${state.passengerType} fare: ${_formatFare(selectedFare)}',
+                    '${state.passengerType}: ${_formatFare(selectedFare)}',
                     style: const TextStyle(
                       color: Color(0xFF5C4C46),
                       fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Tooltip(
+                    message: 'Waiting and transfer time are not included.',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.info_outline, size: 15),
+                        SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            'Excludes waiting and transfer time',
+                            style: TextStyle(
+                              color: Color(0xFF5C4C46),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -707,47 +768,34 @@ class RouteDetailView extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        Text('Fare comparison', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 6),
-        FareComparison(state: state),
-        const SizedBox(height: 12),
         Text('Trip timeline', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 6),
         StepList(state: state),
+        const SizedBox(height: 8),
+        _FareBasisFootnote(route: route),
       ],
     );
   }
 }
 
 class _RouteOptionCard extends StatelessWidget {
-  const _RouteOptionCard({
-    required this.state,
-    required this.route,
-    required this.ranking,
-  });
+  const _RouteOptionCard({required this.state, required this.route});
 
   final QuickRouteState state;
   final DemoRoute route;
-  final String ranking;
 
   @override
   Widget build(BuildContext context) {
-    final selected = state.selectedRoute.id == route.id;
+    final selected = identical(state.selectedRoute, route);
     final fare = _passengerFare(state, route);
     final fareLabel = _formatFare(fare);
     final durationLabel = route.durationAvailable
         ? '${route.totalMinutes} min'
         : 'Duration unavailable';
-    final accessibleRankings = [
-      for (final badge in const ['Optimal', 'Fastest', 'Cheapest'])
-        if (route.tags.contains(badge))
-          switch (badge) {
-            'Optimal' => 'Optimal, recommended route',
-            'Fastest' => 'Fastest route',
-            _ => 'Cheapest route',
-          },
-      if (route.tags.contains('Backend API')) 'Backend API route',
-    ].join(', ');
+    final rankings = _rankingLabels(route.tags);
+    final accessibleRankings = rankings.isEmpty
+        ? 'Alternative route'
+        : '${rankings.join(', ')} route';
     return Semantics(
       selected: selected,
       button: true,
@@ -777,21 +825,9 @@ class _RouteOptionCard extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        if (route.tags.contains('Backend API'))
-                          const _RouteStrategyBadge('Backend API'),
-                        for (final badge in const [
-                          'Optimal',
-                          'Fastest',
-                          'Cheapest',
-                        ])
-                          if (route.tags.contains(badge))
-                            _RouteStrategyBadge(badge),
-                      ],
-                    ),
+                    child: rankings.isEmpty
+                        ? const SizedBox.shrink()
+                        : _RouteStrategyBadge(rankings.join(' · ')),
                   ),
                   const SizedBox(width: 8),
                   Text(
@@ -823,6 +859,17 @@ class _RouteOptionCard extends StatelessWidget {
                   fontSize: 13,
                 ),
               ),
+              if (_routeIdentifiers(route).isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    'Route ${_routeIdentifiers(route).join(' · ')}',
+                    style: const TextStyle(
+                      color: Color(0xFF887775),
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
               const SizedBox(height: 8),
               _RouteModeBar(route: route),
               const SizedBox(height: 8),
@@ -831,71 +878,17 @@ class _RouteOptionCard extends StatelessWidget {
                 runSpacing: 4,
                 children: [
                   Text(
-                    route.durationAvailable
-                        ? 'Leave ${route.departureTimeLabel} · '
-                              'Arrive ${route.arrivalTimeLabel}'
-                        : 'Arrival time unavailable',
-                  ),
-                  Text(
                     '${route.transfers} '
                     '${route.transfers == 1 ? 'transfer' : 'transfers'}',
                   ),
-                  Text(
-                    route.tags.contains('Backend API')
-                        ? '~${route.walkingDistance} m estimated access/egress'
-                        : '${route.walkingDistance} m walking',
-                  ),
+                  Text('${route.walkingDistance} m walking'),
                 ],
               ),
-              if (_differenceFromOptimal(state, route, ranking)
-                  case final difference?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    difference,
-                    style: const TextStyle(
-                      color: Color(0xFF5C4C46),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
             ],
           ),
         ),
       ),
     );
-  }
-
-  String? _differenceFromOptimal(
-    QuickRouteState state,
-    DemoRoute route,
-    String ranking,
-  ) {
-    if (!const ['Optimal', 'Fastest', 'Cheapest'].contains(ranking)) {
-      return null;
-    }
-    if (ranking == 'Optimal') return null;
-    final optimal = state.routes.firstWhere(
-      (option) => option.tags.contains('Optimal'),
-      orElse: () => route,
-    );
-    final timeDifference = optimal.totalMinutes - route.totalMinutes;
-    final routeFare = _passengerFare(state, route);
-    final optimalFare = _passengerFare(state, optimal);
-    if (routeFare == null || optimalFare == null) {
-      return 'Fare unavailable for selected passenger type';
-    }
-    final fareDifference = routeFare - optimalFare;
-    final timeLabel = timeDifference == 0
-        ? 'same time'
-        : '${timeDifference.abs()} min '
-              '${timeDifference > 0 ? 'faster' : 'slower'}';
-    final fareLabel = fareDifference.abs() < 0.5
-        ? 'same fare'
-        : '₱${fareDifference.abs().toStringAsFixed(2)} '
-              '${fareDifference > 0 ? 'more' : 'less'}';
-    return '$timeLabel · $fareLabel vs Optimal';
   }
 }
 
@@ -907,209 +900,60 @@ class _RouteStrategyBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final icon = switch (label) {
-      'Optimal' => Icons.star_outline,
-      'Fastest' => Icons.bolt,
-      'Backend API' => Icons.cloud_outlined,
+      _ when label.contains('Optimal') => Icons.star_outline,
+      _ when label.contains('Fastest') => Icons.bolt,
       _ => Icons.payments_outlined,
     };
-    final displayLabel = label == 'Optimal' ? 'Optimal · Recommended' : label;
     return Chip(
       avatar: Icon(icon, size: 16),
-      label: Text(displayLabel),
+      label: Text(label),
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
     );
   }
 }
 
-class FareComparison extends StatelessWidget {
-  const FareComparison({super.key, required this.state});
+class _FareBasisFootnote extends StatelessWidget {
+  const _FareBasisFootnote({required this.route});
 
-  final QuickRouteState state;
-
-  static const _passengers = ['Regular', 'Student', 'Senior', 'PWD'];
+  final DemoRoute route;
 
   @override
   Widget build(BuildContext context) {
-    final route = state.selectedRoute;
-    final regular = route.fareForPassenger('Regular');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final details = <String>{};
+    for (final leg in route.legs) {
+      final quote = leg.fareQuote;
+      if (quote == null) continue;
+      details.add(
+        '${quote.source}'
+        '${quote.effectiveDate == null ? '' : ' · Effective ${quote.effectiveDate}'}',
+      );
+      if (quote.note?.trim() case final note? when note.isNotEmpty) {
+        details.add(note);
+      }
+    }
+    if (details.isEmpty) {
+      details.add('Fare basis details are unavailable for this route.');
+    }
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('Fare basis'),
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final passenger in _passengers)
-              _FareCategoryCard(
-                passenger: passenger,
-                fare: route.fareForPassenger(passenger),
-                savings: regular == null
-                    ? null
-                    : passenger == 'Regular'
-                    ? 0
-                    : route.fareForPassenger(passenger) == null
-                    ? null
-                    : regular - route.fareForPassenger(passenger)!,
-                selected: state.passengerType == passenger,
-                onTap: () => state.setPassengerType(passenger),
-              ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'Per-leg breakdown',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
-        for (final leg in route.legs)
-          Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: _TransportIcon(mode: leg.transportMode),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _segmentDisplayName(leg),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        Text(
-                          '${leg.origin} → ${leg.destination}',
-                          style: const TextStyle(
-                            color: Color(0xFF887775),
-                            fontSize: 13,
-                          ),
-                        ),
-                        if (leg.fareQuote case final quote?) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            '${quote.source}'
-                            '${quote.effectiveDate == null ? '' : ' · Effective ${quote.effectiveDate}'}',
-                            style: const TextStyle(
-                              color: Color(0xFF5C4C46),
-                              fontSize: 11,
-                            ),
-                          ),
-                          if (quote.note case final note?)
-                            Text(
-                              note,
-                              style: const TextStyle(
-                                color: Color(0xFF77747A),
-                                fontSize: 11,
-                              ),
-                            ),
-                        ],
-                        if (!leg.fareAvailable && leg.fareQuote == null)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 4),
-                            child: Text(
-                              'Fare unavailable for this leg.',
-                              style: TextStyle(
-                                color: Color(0xFF77747A),
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Text(
-                    leg.transportMode == 'Walk'
-                        ? 'Free'
-                        : _formatFare(
-                            leg.fareForPassenger(state.passengerType),
-                          ),
-                    style: const TextStyle(fontWeight: FontWeight.w900),
-                  ),
-                ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              details.join('\n'),
+              style: const TextStyle(
+                color: Color(0xFF5C4C46),
+                fontSize: 12,
+                height: 1.4,
               ),
             ),
           ),
+        ),
       ],
-    );
-  }
-}
-
-class _FareCategoryCard extends StatelessWidget {
-  const _FareCategoryCard({
-    required this.passenger,
-    required this.fare,
-    required this.savings,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String passenger;
-  final double? fare;
-  final double? savings;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final savings = this.savings;
-    return SizedBox(
-      width: 152,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected
-                  ? const Color(0xFF7A1226)
-                  : const Color(0xFFDDCBB7),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                passenger,
-                style: const TextStyle(
-                  color: Color(0xFF35252A),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _formatFare(fare),
-                style: const TextStyle(
-                  color: Color(0xFF35252A),
-                  fontSize: 17,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              Text(
-                savings == null
-                    ? 'Discount unavailable'
-                    : savings == 0
-                    ? 'Standard fare'
-                    : 'Mode-specific · Save ₱${savings.toStringAsFixed(2)}',
-                style: const TextStyle(
-                  color: Color(0xFF887775),
-                  fontSize: 12,
-                  height: 1.3,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1263,15 +1107,25 @@ class StepList extends StatelessWidget {
                       : 'Start'
                 : '',
             placeName: index == 0
-                ? route.originPlace?.name ?? segments[index].startName
-                : segments[index - 1].endName,
+                ? _routePlaceName(
+                    id: route.originPlace?.id,
+                    name: route.originPlace?.name,
+                    location: route.originPlace?.location,
+                    fallback: segments[index].startName,
+                  )
+                : _shortStopName(segments[index - 1].endName),
             segment: segments[index],
             selected: state.selectedLegIndex == index,
             onTap: () => state.selectLeg(index),
           ),
         ],
         _TimelineDestination(
-          placeName: route.destinationPlace?.name ?? segments.last.endName,
+          placeName: _routePlaceName(
+            id: route.destinationPlace?.id,
+            name: route.destinationPlace?.name,
+            location: route.destinationPlace?.location,
+            fallback: segments.last.endName,
+          ),
         ),
       ],
     );
@@ -1292,7 +1146,7 @@ class _TransferTimelineRow extends StatelessWidget {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            'Transfer at $stopName · time not included',
+            'Transfer at ${_shortStopName(stopName)} · time not included',
             style: const TextStyle(
               color: Color(0xFF5C4C46),
               fontSize: 12,
@@ -1324,15 +1178,15 @@ class _TimelineSegmentRow extends StatelessWidget {
 
   bool get _isWalking => segment.transportMode == 'Walk';
 
-  String get _line1 => _isWalking ? '' : _segmentDisplayName(segment);
+  String get _line1 => _isWalking ? '' : _rideInstructionName(segment);
 
   String get _line2 {
     final duration = segment.durationAvailable
         ? '${segment.durationMinutes} min'
         : 'Duration unavailable';
     if (_isWalking) {
-      return 'Walk ${segment.distanceMeters} m · '
-          '$duration';
+      return 'Walk about ${segment.distanceMeters} m to '
+          '${_shortStopName(segment.endName)}';
     }
     final stopCount = segment.stopCount;
     final stopLabel = stopCount == 1 ? 'stop' : 'stops';
@@ -1340,7 +1194,8 @@ class _TimelineSegmentRow extends StatelessWidget {
         '${_formatFare(segment.fareForPassenger(state.passengerType))}';
   }
 
-  String get _line3 => _isWalking ? '' : 'Get off at ${segment.endName}';
+  String get _line3 =>
+      _isWalking ? '' : 'Get off at ${_shortStopName(segment.endName)}';
 
   String get _instruction => [
     if (_line1.isNotEmpty) _line1,
@@ -1366,7 +1221,11 @@ class _TimelineSegmentRow extends StatelessWidget {
                     ? Colors.white
                     : const Color(0xFF701C2B),
                 child: Icon(
-                  segment.transportMode == 'Walk'
+                  placeLabel.isNotEmpty
+                      ? placeLabel == 'Current location'
+                            ? Icons.my_location
+                            : Icons.trip_origin
+                      : segment.transportMode == 'Walk'
                       ? Icons.directions_walk
                       : _transportIcon(segment.transportMode),
                   size: 15,
@@ -1580,15 +1439,6 @@ class _StickySaveFooterState extends State<_StickySaveFooter> {
   );
 }
 
-class _TransportIcon extends StatelessWidget {
-  const _TransportIcon({required this.mode});
-
-  final String mode;
-
-  @override
-  Widget build(BuildContext context) => Icon(_transportIcon(mode), size: 20);
-}
-
 String _transportLabel(String mode) => switch (mode) {
   'Walk' => 'Walk',
   'Jeepney' || 'Traditional jeepney' => 'Jeepney',
@@ -1602,29 +1452,109 @@ String _routeDisplayTitle(RouteOption route) {
     (segment) => segment.transportMode != 'Walk',
   );
   if (transitLegs.isEmpty) return route.title;
-  return transitLegs
-      .map((segment) => _segmentDisplayName(segment, separator: ' '))
-      .join(' + ');
+  return transitLegs.map(_rideInstructionName).join(' + ');
 }
 
-String _segmentDisplayName(Segment segment, {String separator = ' · '}) {
+String _rideInstructionName(Segment segment) {
   final mode = _transportLabel(segment.transportMode);
-  final routeName = segment.routeName.trim();
+  final direction = _cleanRouteDirection(segment.direction);
+  final directionKey = _routeNameKey(direction);
+  final modeKey = _routeNameKey(mode);
+  final routeIdKey = _routeNameKey(segment.routeName);
+  final looksLikeRouteId = RegExp(
+    r'^[a-z]{1,6}[- ]?\d{1,8}$',
+    caseSensitive: false,
+  ).hasMatch(direction);
   if (mode == 'Walk' ||
-      routeName.isEmpty ||
-      _routeNameKey(routeName) == _routeNameKey(mode)) {
+      direction.isEmpty ||
+      directionKey == modeKey ||
+      directionKey == routeIdKey ||
+      looksLikeRouteId) {
     return mode;
   }
-  return '$mode$separator$routeName';
+  return '$mode via $direction';
 }
 
 String _routeNameKey(String value) =>
     value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
+String _cleanRouteDirection(String value) =>
+    _cleanPlaceText(value, removeStationSuffix: false);
+
+String _shortStopName(String value) =>
+    _cleanPlaceText(value, removeStationSuffix: true);
+
+String _cleanPlaceText(String value, {required bool removeStationSuffix}) {
+  var result = value
+      .trim()
+      .replaceFirst(
+        RegExp(
+          r'^(northbound|southbound|eastbound|westbound)\s*[-–—]\s*',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'\s*,?\s*Intersection(?=,|$)', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(r',\s*(Manila|Quezon City)$', caseSensitive: false),
+        '',
+      );
+  if (removeStationSuffix) {
+    result = result.replaceFirst(
+      RegExp(r'\s+Station$', caseSensitive: false),
+      '',
+    );
+  }
+  return result.trim().replaceAll(RegExp(r'\s+'), ' ');
+}
+
+String _routePlaceName({
+  required String? id,
+  required String? name,
+  required LatLng? location,
+  required String fallback,
+}) {
+  final displayName = _shortStopName(name ?? fallback);
+  final isPinnedLocation =
+      id?.toLowerCase().startsWith('pin-') == true ||
+      displayName.toLowerCase() == 'pinned location';
+  if (!isPinnedLocation || location == null) return displayName;
+
+  final nearbyPlaces =
+      mockPlaces
+          .map(
+            (place) => (
+              place: place,
+              distance: const Distance().as(
+                LengthUnit.Meter,
+                location,
+                place.location,
+              ),
+            ),
+          )
+          .where((entry) => entry.distance <= 150)
+          .toList()
+        ..sort((a, b) => a.distance.compareTo(b.distance));
+  if (nearbyPlaces.isEmpty) return displayName;
+  return 'Near ${_shortStopName(nearbyPlaces.first.place.name)}';
+}
+
+List<String> _routeIdentifiers(RouteOption route) => {
+  for (final segment in route.segments)
+    if (segment.transportMode != 'Walk' &&
+        segment.routeName.trim().isNotEmpty &&
+        _routeNameKey(segment.routeName) !=
+            _routeNameKey(segment.transportMode))
+      segment.routeName.trim(),
+}.toList(growable: false);
+
 IconData _transportIcon(String mode) => switch (mode) {
   'Walk' => Icons.directions_walk,
   'Jeepney' || 'Traditional jeepney' => Icons.directions_bus,
-  'City bus (PUB)' => Icons.directions_bus_filled,
+  'Bus' || 'City bus (PUB)' => Icons.directions_bus_filled,
   _ => Icons.train,
 };
 
@@ -1635,14 +1565,21 @@ DemoRoute? _routeUsingMode(QuickRouteState state, String mode) {
   return null;
 }
 
-String _modeSegmentSummary(List<TransportLeg> legs) =>
-    legs.map((leg) => '${leg.origin} → ${leg.destination}').join(' · ');
+String _modeSegmentSummary(List<TransportLeg> legs) => legs
+    .map(
+      (leg) =>
+          '${_shortStopName(leg.origin)} → ${_shortStopName(leg.destination)}',
+    )
+    .join(' · ');
 
 Color _modeBarColor(String mode) => switch (mode) {
   'LRT-1' => const Color(0xFF7A1226),
+  'LRT-2' => const Color(0xFF55428A),
   'Jeepney' => const Color(0xFF1F5A7A),
   'E-jeep' => const Color(0xFF8A5700),
+  'Bus' => const Color(0xFF3D6B45),
   'City bus (PUB)' => const Color(0xFF3D6B45),
+  'Walk' => const Color(0xFF77747A),
   _ => const Color(0xFF963F4C),
 };
 

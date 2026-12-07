@@ -34,6 +34,19 @@ class TripHistoryItem {
   );
 }
 
+FareQuote? _fareQuoteFromRoute(TransitApiPlan plan, Map<String, double> fares) {
+  if (fares.isEmpty) return null;
+  return FareQuote(
+    regular: fares['Regular'],
+    student: fares['Student'],
+    senior: fares['Senior'],
+    pwd: fares['PWD'],
+    source: '${plan.dataSource} • ${plan.feedVintage}',
+    effectiveDate: null,
+    note: 'Route-level estimate for a single ride.',
+  );
+}
+
 const _emptyRoute = DemoRoute(
   id: 'empty',
   label: '',
@@ -134,6 +147,7 @@ class QuickRouteState extends ChangeNotifier {
   Place? _destinationPlace;
   Place? _previewPlace;
   int _homeRecenterVersion = 0;
+  String? _preferredApiRouteId;
   DemoRoute _selectedRoute = _emptyRoute;
   List<DemoRoute> _routes = const [];
   List<DemoRoute> _modeRoutes = const [];
@@ -268,9 +282,18 @@ class QuickRouteState extends ChangeNotifier {
   void selectRoute(DemoRoute route) {
     DemoRoute? matchingRoute;
     for (final candidate in _routes) {
-      if (candidate.id == route.id) {
+      if (_candidateRouteSignature(candidate) ==
+          _candidateRouteSignature(route)) {
         matchingRoute = candidate;
         break;
+      }
+    }
+    if (matchingRoute == null) {
+      for (final candidate in _routes) {
+        if (candidate.id == route.id) {
+          matchingRoute = candidate;
+          break;
+        }
       }
     }
     final signature = _routeSignature(route);
@@ -515,6 +538,7 @@ class QuickRouteState extends ChangeNotifier {
 
   void setOriginPlace(Place? place) {
     if (_placeChanged(_originPlace, place)) {
+      _preferredApiRouteId = null;
       _showRouteDetails = false;
       _resetDepartureForNewTrip();
     }
@@ -524,6 +548,7 @@ class QuickRouteState extends ChangeNotifier {
 
   void setDestinationPlace(Place? place) {
     if (_placeChanged(_destinationPlace, place)) {
+      _preferredApiRouteId = null;
       _showRouteDetails = false;
       _resetDepartureForNewTrip();
     }
@@ -649,7 +674,10 @@ class QuickRouteState extends ChangeNotifier {
         break;
       }
     }
-    final rankedRoutes = rankRoutes(candidates, passengerType: _passengerType);
+    final rankedRoutes = _rankAndOrderRoutes(
+      candidates,
+      passengerType: _passengerType,
+    );
     _routes = [...rankedRoutes, walkingRoute];
     _selectedRoute = rankedRoutes.firstWhere(
       (route) => route.tags.contains(previousRanking ?? 'Optimal'),
@@ -682,9 +710,22 @@ class QuickRouteState extends ChangeNotifier {
         departureTime: _departureTimeForChoice(),
       );
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
+      final uniqueApiRoutes = <TransitApiRoute>[];
+      final apiRouteSignatures = <String>{};
+      for (final route in plan.routes) {
+        if (apiRouteSignatures.add(_apiRouteSignature(route))) {
+          uniqueApiRoutes.add(route);
+        }
+      }
       final apiRoutes = <DemoRoute>[
-        for (var index = 0; index < plan.routes.length; index++)
-          _mapApiRoute(plan, plan.routes[index], origin, destination, index),
+        for (var index = 0; index < uniqueApiRoutes.length; index++)
+          _mapApiRoute(
+            plan,
+            uniqueApiRoutes[index],
+            origin,
+            destination,
+            index,
+          ),
       ];
       final modeCompatibleRoutes = apiRoutes
           .where(_matchesPreferredModes)
@@ -733,9 +774,20 @@ class QuickRouteState extends ChangeNotifier {
         return;
       }
       final walkingRoute = _walkingAlternative(origin, destination);
-      _routes = [...matchingRoutes, walkingRoute];
+      final rankedRoutes = _rankAndOrderRoutes(
+        matchingRoutes,
+        passengerType: _passengerType,
+      );
+      _routes = [...rankedRoutes, walkingRoute];
       _modeRoutes = _routes;
-      _selectedRoute = matchingRoutes.first;
+      _selectedRoute = rankedRoutes.firstWhere(
+        (route) => route.id == _preferredApiRouteId,
+        orElse: () => rankedRoutes.firstWhere(
+          (route) => route.id == _selectedRoute.id,
+          orElse: () => rankedRoutes.first,
+        ),
+      );
+      _preferredApiRouteId = null;
       _routeSource = 'Backend API';
       _isApiRouteLoading = false;
       _apiRouteNotice = null;
@@ -780,6 +832,126 @@ class QuickRouteState extends ChangeNotifier {
   bool _hasTransitLeg(DemoRoute route) =>
       route.legs.any((leg) => leg.transportMode != 'Walk');
 
+  List<DemoRoute> _rankAndOrderRoutes(
+    Iterable<DemoRoute> candidates, {
+    required String passengerType,
+  }) {
+    final uniqueRoutes = <DemoRoute>[];
+    final seenSignatures = <String>{};
+    for (final route in candidates) {
+      if (seenSignatures.add(_candidateRouteSignature(route))) {
+        uniqueRoutes.add(route);
+      }
+    }
+    if (uniqueRoutes.isEmpty) return const [];
+
+    final routesBySignature = {
+      for (final route in uniqueRoutes) _candidateRouteSignature(route): route,
+    };
+    final labelsBySignature = <String, Set<String>>{};
+    final orderedWinnerSignatures = <String>[];
+
+    void addWinner(DemoRoute? route, String label) {
+      if (route == null) return;
+      final signature = _candidateRouteSignature(route);
+      labelsBySignature.putIfAbsent(signature, () => {}).add(label);
+      if (!orderedWinnerSignatures.contains(signature)) {
+        orderedWinnerSignatures.add(signature);
+      }
+    }
+
+    final optimalCandidates = uniqueRoutes
+        .where(
+          (route) =>
+              route.durationAvailable &&
+              route.fareForPassenger(passengerType) != null,
+        )
+        .toList(growable: false);
+    final optimalRoutes = rankRoutes(
+      optimalCandidates,
+      passengerType: passengerType,
+    ).where((route) => route.tags.contains('Optimal'));
+    final optimalRoute = optimalRoutes.isEmpty ? null : optimalRoutes.first;
+    final fastestCandidates = uniqueRoutes
+        .where((route) => route.durationAvailable)
+        .toList(growable: false);
+    final cheapestCandidates = uniqueRoutes
+        .where((route) => route.fareForPassenger(passengerType) != null)
+        .toList(growable: false);
+
+    addWinner(optimalRoute, 'Optimal');
+    addWinner(_fastestRoute(fastestCandidates), 'Fastest');
+    addWinner(_cheapestRoute(cheapestCandidates, passengerType), 'Cheapest');
+
+    final orderedSignatures = [
+      ...orderedWinnerSignatures,
+      for (final route in uniqueRoutes)
+        if (!orderedWinnerSignatures.contains(_candidateRouteSignature(route)))
+          _candidateRouteSignature(route),
+    ];
+    return [
+      for (final signature in orderedSignatures)
+        _routeWithRankLabels(
+          routesBySignature[signature]!,
+          labelsBySignature[signature] ?? const {},
+        ),
+    ];
+  }
+
+  DemoRoute? _fastestRoute(List<DemoRoute> candidates) {
+    if (candidates.isEmpty) return null;
+    return candidates.reduce(
+      (a, b) => a.totalMinutes <= b.totalMinutes ? a : b,
+    );
+  }
+
+  DemoRoute? _cheapestRoute(List<DemoRoute> candidates, String passengerType) {
+    if (candidates.isEmpty) return null;
+    return candidates.reduce((a, b) {
+      final aFare = a.fareForPassenger(passengerType)!;
+      final bFare = b.fareForPassenger(passengerType)!;
+      return aFare <= bFare ? a : b;
+    });
+  }
+
+  DemoRoute _routeWithRankLabels(DemoRoute route, Set<String> rankings) {
+    const rankingLabels = {'Optimal', 'Fastest', 'Cheapest'};
+    final tags = route.tags.difference(rankingLabels)..addAll(rankings);
+    final label = const [
+      'Optimal',
+      'Fastest',
+      'Cheapest',
+    ].firstWhere(rankings.contains, orElse: () => route.label);
+    return route.copyWith(
+      label: label,
+      isRecommended: rankings.contains('Optimal'),
+      tags: Set.unmodifiable(tags),
+    );
+  }
+
+  String _apiRouteSignature(TransitApiRoute route) {
+    if (route.rides.isEmpty) return 'route:${route.id}';
+    return route.rides
+        .map(
+          (ride) =>
+              '${ride.route.id}:${ride.boardingStop.id}>'
+              '${ride.alightingStop.id}',
+        )
+        .join('|');
+  }
+
+  String _candidateRouteSignature(DemoRoute route) {
+    if (route.legs.isEmpty) return 'route:${route.id}';
+    return route.legs
+        .map(
+          (leg) =>
+              '${leg.transportMode}:${leg.routeName.trim().toLowerCase()}:'
+              '${leg.originPlace?.id ?? leg.startName.trim().toLowerCase()}>'
+              '${leg.destinationPlace?.id ?? leg.endName.trim().toLowerCase()}',
+        )
+        .join('|');
+  }
+
   bool _matchesPreferredModes(DemoRoute route) =>
       _preferredTransportModes.isEmpty ||
       route.legs.every((leg) {
@@ -802,17 +974,24 @@ class QuickRouteState extends ChangeNotifier {
     int index,
   ) {
     final fares = <String, double>{};
+    const passengerNames = {
+      'regular': 'Regular',
+      'student': 'Student',
+      'senior': 'Senior',
+      'pwd': 'PWD',
+    };
+    for (final entry in apiRoute.faresByPassenger.entries) {
+      final passenger = passengerNames[entry.key.toLowerCase()];
+      if (passenger != null) fares[passenger] = entry.value;
+    }
+    if (apiRoute.totalFare != null) {
+      fares.putIfAbsent('Regular', () => apiRoute.totalFare!);
+    }
     final hasPerLegQuotes =
         apiRoute.rides.isNotEmpty &&
         apiRoute.rides.every((ride) => ride.fareQuote != null);
     if (hasPerLegQuotes) {
-      const passengers = {
-        'regular': 'Regular',
-        'student': 'Student',
-        'senior': 'Senior',
-        'pwd': 'PWD',
-      };
-      for (final entry in passengers.entries) {
+      for (final entry in passengerNames.entries) {
         final legFares = [
           for (final ride in apiRoute.rides)
             ride.fareQuote!.faresByPassenger[entry.key],
@@ -826,7 +1005,50 @@ class QuickRouteState extends ChangeNotifier {
         }
       }
     }
-    final legs = <Segment>[
+    final source = '${plan.dataSource} • ${plan.feedVintage}';
+    final singleRideFareQuote = apiRoute.rides.length == 1
+        ? _fareQuoteFromRoute(plan, fares)
+        : null;
+    var accessMeters = 0;
+    var egressMeters = 0;
+    if (apiRoute.rides.isNotEmpty && apiRoute.walkingDistanceMeters > 0) {
+      final firstStop = apiRoute.rides.first.boardingStop;
+      final lastStop = apiRoute.rides.last.alightingStop;
+      final accessGap = _distanceMeters(origin.location, firstStop.location);
+      final egressGap = _distanceMeters(
+        lastStop.location,
+        destination.location,
+      );
+      final gapTotal = accessGap + egressGap;
+      if (gapTotal > 0) {
+        // The API provides combined access/egress distance, so split by endpoint gaps.
+        accessMeters = (apiRoute.walkingDistanceMeters * accessGap / gapTotal)
+            .round();
+        egressMeters = apiRoute.walkingDistanceMeters - accessMeters;
+      }
+    }
+    final legs = <Segment>[];
+    if (accessMeters > 0) {
+      final firstStop = apiRoute.rides.first.boardingStop;
+      legs.add(
+        Segment(
+          transportMode: 'Walk',
+          origin: origin.name,
+          destination: firstStop.name,
+          direction: 'Walk to ${firstStop.name}',
+          estimatedMinutes: 0,
+          fare: 0,
+          originPlace: origin,
+          destinationPlace: _placeFromTransitStop(firstStop),
+          walkingDistance: accessMeters,
+          routeName: 'Walk',
+          startName: origin.name,
+          endName: firstStop.name,
+          durationAvailable: false,
+        ),
+      );
+    }
+    legs.addAll([
       for (final ride in apiRoute.rides)
         Segment(
           transportMode: ride.route.modeLabel,
@@ -836,9 +1058,14 @@ class QuickRouteState extends ChangeNotifier {
               ? ride.route.shortName
               : ride.route.longName,
           estimatedMinutes: ride.estimatedMinutes ?? 0,
-          fare: ride.fareQuote?.faresByPassenger['regular'] ?? 0,
-          fareQuote: _fareQuoteFromApi(ride.fareQuote),
-          fareAvailable: ride.fareQuote?.faresByPassenger.isNotEmpty ?? false,
+          fare:
+              ride.fareQuote?.faresByPassenger['regular'] ??
+              fares['Regular'] ??
+              0,
+          fareQuote: _fareQuoteFromApi(ride.fareQuote) ?? singleRideFareQuote,
+          fareAvailable:
+              (ride.fareQuote?.faresByPassenger.isNotEmpty ?? false) ||
+              (apiRoute.rides.length == 1 && fares.isNotEmpty),
           originPlace: _placeFromTransitStop(ride.boardingStop),
           destinationPlace: _placeFromTransitStop(ride.alightingStop),
           stops: ride.stopCount,
@@ -846,17 +1073,36 @@ class QuickRouteState extends ChangeNotifier {
               ride.geometry ??
               [ride.boardingStop.location, ride.alightingStop.location],
           geometryIsApproximate: ride.geometryIsApproximate,
-          routeName: ride.route.shortName,
+          routeName: ride.route.id,
           startName: ride.boardingStop.name,
           endName: ride.alightingStop.name,
           durationAvailable: ride.estimatedMinutes != null,
         ),
-    ];
-    final source = '${plan.dataSource} • ${plan.feedVintage}';
+    ]);
+    if (egressMeters > 0) {
+      final lastStop = apiRoute.rides.last.alightingStop;
+      legs.add(
+        Segment(
+          transportMode: 'Walk',
+          origin: lastStop.name,
+          destination: destination.name,
+          direction: 'Walk to ${destination.name}',
+          estimatedMinutes: 0,
+          fare: 0,
+          originPlace: _placeFromTransitStop(lastStop),
+          destinationPlace: destination,
+          walkingDistance: egressMeters,
+          routeName: 'Walk',
+          startName: lastStop.name,
+          endName: destination.name,
+          durationAvailable: false,
+        ),
+      );
+    }
     return RouteOption(
       id: apiRoute.id,
       label: 'Backend API · Route ${index + 1}',
-      title: _displayApiRouteTitle(legs, apiRoute.title),
+      title: _displayApiRouteTitle(apiRoute.rides, apiRoute.title),
       legs: List.unmodifiable(legs),
       estimatedMinutes: apiRoute.estimatedMinutes ?? 0,
       totalFare: fares['Regular'] ?? 0,
@@ -868,18 +1114,18 @@ class QuickRouteState extends ChangeNotifier {
       destinationPlace: destination,
       geometry: [for (final leg in legs) ...leg.path],
       faresByPassengerType: fares,
+      departureTime: _departureTimeForChoice(),
       dataSource: '$source • ${plan.disclaimer}',
       durationAvailable: apiRoute.estimatedMinutes != null,
     );
   }
 
-  String _displayApiRouteTitle(List<Segment> legs, String fallback) {
-    final transitLegs = legs.where((leg) => leg.transportMode != 'Walk');
-    if (transitLegs.isEmpty) return fallback;
-    return transitLegs
-        .map((leg) {
-          final mode = leg.transportMode.trim();
-          final routeName = leg.routeName.trim();
+  String _displayApiRouteTitle(List<TransitRide> rides, String fallback) {
+    if (rides.isEmpty) return fallback;
+    return rides
+        .map((ride) {
+          final mode = ride.route.modeLabel.trim();
+          final routeName = ride.route.shortName.trim();
           final modeKey = mode.toLowerCase().replaceAll(
             RegExp(r'[^a-z0-9]'),
             '',
@@ -1153,6 +1399,9 @@ class QuickRouteState extends ChangeNotifier {
   ];
 
   Future<void> setPassengerType(String value) async {
+    if (_routeSource == 'Backend API') {
+      _preferredApiRouteId = _selectedRoute.id;
+    }
     _passengerType = _canonicalPassengerType(value);
     _updateRoutes();
     final prefs = await SharedPreferences.getInstance();

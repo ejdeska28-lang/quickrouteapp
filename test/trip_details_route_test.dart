@@ -5,6 +5,9 @@ import 'package:quickroute/core/trip_state.dart';
 import 'package:quickroute/data/local_gtfs_planner.dart';
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
+import 'package:quickroute/screens/location_search_screen.dart';
+import 'package:quickroute/screens/transit_planner_screen.dart';
+import 'package:quickroute/services/transit_api_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixture_gtfs_planner.dart';
@@ -25,6 +28,7 @@ void main() {
       gtfsLoader: loadFixtureGtfsPlanner,
       clock: () => DateTime(2026, 6, 1, 6),
     );
+    addTearDown(state.dispose);
     final origin = Place(
       id: 'origin',
       name: 'Origin',
@@ -89,28 +93,132 @@ void main() {
           .every((route) => route.dataSource == LocalGtfsPlanner.dataSource),
       isTrue,
     );
-    expect(find.text('Optimal · Recommended'), findsOneWidget);
-    expect(find.text('Fastest'), findsOneWidget);
-    expect(find.text('Cheapest'), findsOneWidget);
-    expect(find.textContaining('2013–2015'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('Optimal'), findsOneWidget);
+    expect(find.textContaining('Fastest'), findsOneWidget);
+    expect(find.textContaining('Cheapest'), findsOneWidget);
+    expect(find.text('More options (1)'), findsOneWidget);
+    expect(
+      find.text('Estimates from 2013–2015 schedules, not live service.'),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.text('Optimal · Recommended'));
+    await tester.tap(find.textContaining('Optimal'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('All routes'), findsOneWidget);
     expect(find.text('Trip timeline'), findsOneWidget);
-    expect(find.text('Fare comparison'), findsOneWidget);
+    expect(find.text('Fare comparison'), findsNothing);
+    expect(find.text('Per-leg breakdown'), findsNothing);
+    expect(find.text('Fare basis'), findsOneWidget);
+    expect(find.text('Excludes waiting and transfer time'), findsOneWidget);
+    await tester.tap(find.byTooltip('Why estimates?'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
     expect(
-      find.textContaining('fixture · Effective 2026-09-28'),
+      find.textContaining('Travel times exclude live arrival information'),
       findsOneWidget,
     );
-    expect(find.textContaining('not live service or traffic'), findsOneWidget);
     expect(
       find.text('Start · ${state.selectedRoute.originPlace!.name}'),
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'backend candidates are deduplicated and ranked for each passenger',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(900, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final planner = _FixtureTransitPlanner(_rankingFixturePlan());
+      addTearDown(planner.close);
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(),
+        gtfsLoader: loadFixtureGtfsPlanner,
+        transitPlanner: planner,
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+      await state.setMaximumWalkingDistance(2000);
+      state.setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      );
+      state.setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+      await _waitForApi(tester, state);
+      await tester.pumpWidget(
+        QuickRouteScope(
+          notifier: state,
+          child: const MaterialApp(
+            home: Scaffold(body: TripDetailsSheet(docked: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(state.routes.map((route) => route.id).toList().take(5), [
+        'route-a',
+        'route-b',
+        'route-c',
+        'route-d',
+        'route-unknown',
+      ]);
+      expect(state.routes.last.id, 'walk-origin-destination');
+      expect(state.routes.first.tags, contains('Optimal'));
+      expect(find.text('Jeepney via España Blvd'), findsOneWidget);
+      expect(find.text('Route J-A'), findsOneWidget);
+      expect(state.routes.first.fareForPassenger('Regular'), 50);
+      expect(
+        state.routes.where((route) => route.id == 'route-a'),
+        hasLength(1),
+      );
+      expect(
+        state.routes.firstWhere((route) => route.id == 'route-unknown').tags,
+        isNot(contains('Fastest')),
+      );
+
+      final otherRoute = state.routes.firstWhere(
+        (route) => route.id == 'route-d',
+      );
+      state.selectRoute(otherRoute);
+      expect(state.selectedRoute.id, 'route-d');
+      await tester.pump();
+      expect(find.text('Trip timeline'), findsOneWidget);
+      expect(find.text('Walk about 50 m to Origin'), findsOneWidget);
+      expect(find.text('Walk about 50 m to Destination'), findsOneWidget);
+      expect(find.text('Ride 6 stops · 35 min · ₱65.00'), findsOneWidget);
+      expect(find.text('Get off at Destination'), findsOneWidget);
+      expect(find.byIcon(Icons.trip_origin), findsOneWidget);
+
+      await state.setPassengerType('Student');
+      await _waitForApi(tester, state);
+      await tester.pump();
+      expect(state.routes.first.id, 'route-b');
+      expect(state.routes.first.tags, contains('Optimal'));
+      expect(
+        state.routes.firstWhere((route) => route.id == 'route-d').tags,
+        contains('Cheapest'),
+      );
+      expect(state.selectedRoute.id, 'route-d');
+      expect(state.selectedRoute.fareForPassenger('Student'), 5);
+    },
+  );
 
   testWidgets('route leg chips fit a narrow details panel', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -171,7 +279,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Jeepney'), findsWidgets);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            (widget.data ?? '').toLowerCase().contains('jeepney'),
+      ),
+      findsWidgets,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -225,4 +340,223 @@ void main() {
     expect(sheet.maxChildSize, 0.96);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('desktop planner places trip details below the location form', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(
+          home: TransitPlannerScreen(showNavigationChrome: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final details = tester.getRect(find.byType(TripDetailsSheet));
+    final originField = tester.getRect(
+      find.byType(InlineLocationSearchField).first,
+    );
+    expect(details.left, 0);
+    expect(details.width, 400);
+    expect(originField.bottom, lessThan(details.top));
+    expect(tester.takeException(), isNull);
+  });
 }
+
+Future<void> _waitForApi(WidgetTester tester, QuickRouteState state) async {
+  for (var attempt = 0; state.isApiRouteLoading && attempt < 10; attempt++) {
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+}
+
+class _FixtureTransitPlanner extends TransitPlanner {
+  _FixtureTransitPlanner(this.plan);
+
+  final TransitApiPlan plan;
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<TransitApiPlan> planRoute({
+    required LatLng origin,
+    required LatLng destination,
+    DateTime? departureTime,
+    int maxResults = 5,
+  }) async => plan;
+}
+
+TransitApiPlan _rankingFixturePlan() {
+  final origin = _transitStop(
+    'origin-stop',
+    'Northbound - Origin Station',
+    latitude: 14.561,
+  );
+  final destination = _transitStop(
+    'destination-stop',
+    'Destination Intersection, Manila',
+    latitude: 14.569,
+  );
+  return TransitApiPlan(
+    routes: [
+      _apiRoute(
+        id: 'route-a',
+        routeId: 'J-A',
+        corridor: 'España Blvd',
+        minutes: 25,
+        regularFare: 50,
+        studentFare: 40,
+        transfers: 1,
+        walkingMeters: 200,
+        origin: origin,
+        destination: destination,
+      ),
+      _apiRoute(
+        id: 'route-a-duplicate',
+        routeId: 'J-A',
+        corridor: 'España Blvd',
+        minutes: 24,
+        regularFare: 45,
+        studentFare: 35,
+        transfers: 0,
+        walkingMeters: 100,
+        origin: origin,
+        destination: destination,
+      ),
+      _apiRoute(
+        id: 'route-b',
+        routeId: 'J-B',
+        corridor: 'Taft Ave',
+        minutes: 15,
+        regularFare: 80,
+        studentFare: 10,
+        transfers: 1,
+        walkingMeters: 500,
+        origin: origin,
+        destination: destination,
+      ),
+      _apiRoute(
+        id: 'route-c',
+        routeId: 'J-C',
+        corridor: 'Roxas Blvd',
+        minutes: 40,
+        regularFare: 20,
+        studentFare: 40,
+        transfers: 2,
+        walkingMeters: 400,
+        origin: origin,
+        destination: destination,
+      ),
+      _apiRoute(
+        id: 'route-d',
+        routeId: 'J-D',
+        corridor: 'Quezon Ave',
+        minutes: 35,
+        regularFare: 65,
+        studentFare: 5,
+        transfers: 0,
+        walkingMeters: 100,
+        origin: origin,
+        destination: destination,
+      ),
+      _apiRoute(
+        id: 'route-unknown',
+        routeId: 'J-UNKNOWN',
+        corridor: 'Unknown corridor',
+        minutes: null,
+        regularFare: null,
+        studentFare: null,
+        transfers: 0,
+        walkingMeters: 300,
+        origin: origin,
+        destination: destination,
+      ),
+    ],
+    originStop: origin,
+    destinationStop: destination,
+    dataSource: 'Fixture GTFS',
+    feedVintage: '2013–2015',
+    disclaimer: 'Fixture schedule estimate.',
+  );
+}
+
+TransitApiRoute _apiRoute({
+  required String id,
+  required String routeId,
+  required String corridor,
+  required int? minutes,
+  required double? regularFare,
+  required double? studentFare,
+  required int transfers,
+  required int walkingMeters,
+  required TransitStop origin,
+  required TransitStop destination,
+}) {
+  final regularFareMap = regularFare == null ? null : {'regular': regularFare};
+  final studentFareMap = studentFare == null ? null : {'student': studentFare};
+  final fares = <String, double>{...?regularFareMap, ...?studentFareMap};
+  final ride = TransitRide(
+    route: TransitRoute(
+      id: routeId,
+      shortName: routeId,
+      longName: corridor,
+      mode: TransitMode.jeepney,
+    ),
+    boardingStop: origin,
+    alightingStop: destination,
+    stopCount: 6,
+    estimatedMinutes: minutes,
+  );
+  return TransitApiRoute(
+    id: id,
+    title: 'Jeepney $routeId',
+    transfers: transfers,
+    estimatedMinutes: minutes,
+    walkingDistanceMeters: walkingMeters,
+    totalFare: regularFare,
+    faresByPassenger: fares,
+    rides: [ride],
+  );
+}
+
+TransitStop _transitStop(
+  String id,
+  String name, {
+  double latitude = 14.56,
+  double longitude = 120.98,
+}) => TransitStop(id: id, name: name, location: LatLng(latitude, longitude));

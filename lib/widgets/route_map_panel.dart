@@ -92,14 +92,14 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
     final hasRail = size.width >= 781;
     final contentWidth = size.width - (hasRail ? 81 : 0);
     if (contentWidth >= 1200) {
-      return const EdgeInsets.only(left: 296, top: 28, right: 376, bottom: 28);
+      return const EdgeInsets.only(left: 496, top: 96, right: 204, bottom: 28);
     }
     if (contentWidth >= 700) {
       return EdgeInsets.only(
         left: 356,
         top: 184,
         right: 24,
-        bottom: size.height * 0.56,
+        bottom: size.height * 0.60,
       );
     }
     return EdgeInsets.only(
@@ -126,21 +126,19 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           void addPlaceLabel(LatLng point, String marker, String name) {
             final screenPoint = camera.latLngToScreenOffset(point);
             final labelWidth = 176.0;
-            final left = marker == 'A'
-                ? (screenPoint.dx + 12).clamp(
-                    0.0,
-                    (constraints.maxWidth - labelWidth).clamp(
-                      0.0,
-                      double.infinity,
-                    ),
-                  )
-                : (screenPoint.dx - labelWidth - 12).clamp(
-                    0.0,
-                    (constraints.maxWidth - labelWidth).clamp(
-                      0.0,
-                      double.infinity,
-                    ),
-                  );
+            final minLeft = constraints.maxWidth >= 1200 ? 400.0 : 0.0;
+            final maxLeft = (constraints.maxWidth - labelWidth)
+                .clamp(minLeft, double.infinity)
+                .toDouble();
+            var left = marker == 'A'
+                ? screenPoint.dx + 12
+                : screenPoint.dx - labelWidth - 12;
+            if (marker == 'B' && left < minLeft) {
+              left = screenPoint.dx + 12;
+            } else if (marker == 'A' && left > maxLeft) {
+              left = screenPoint.dx - labelWidth - 12;
+            }
+            left = left.clamp(minLeft, maxLeft).toDouble();
             final top = (screenPoint.dy - 20).clamp(
               0.0,
               (constraints.maxHeight - 48).clamp(0.0, double.infinity),
@@ -206,10 +204,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
 
   void _fitSelectedGeometry({bool segmentChanged = false}) {
     final controller = mapController;
-    final state = QuickRouteScope.maybeOf(context);
-    if (!_mapReady || controller == null || state?.reduceMotion == true) {
-      return;
-    }
+    if (!_mapReady || controller == null) return;
     final selectedLeg = selectedLegIndex;
     final points =
         segmentChanged &&
@@ -310,10 +305,13 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
               for (final route in otherRoutes)
                 for (final segment in route.segments)
                   if (segment.path.length > 1)
-                    for (final dash in _patternPaths(segment.path, 'Jeepney'))
+                    for (final dash in _patternPaths(
+                      segment.path,
+                      _unselectedPatternMode(segment.transportMode),
+                    ))
                       mapLine(
                         points: dash,
-                        color: '#7A1226',
+                        color: _modeColorHex(segment.transportMode),
                         width: 3,
                         opacity: 0.4,
                       ),
@@ -462,8 +460,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                     Polyline(
                       points: segment.path,
                       strokeWidth: 3,
-                      color: const Color(0x667A1226),
-                      pattern: StrokePattern.dashed(segments: const [10, 5]),
+                      color: _modeColor(segment.transportMode)
+                          .withValues(alpha: 0.4),
+                      pattern: _unselectedRoutePattern(segment.transportMode),
                     ),
             ],
           ),
@@ -681,8 +680,19 @@ StrokePattern _modePattern(String mode) => switch (mode) {
   _ => const StrokePattern.solid(),
 };
 
-StrokePattern _ridePattern(TransportLeg leg) =>
-    leg.geometryIsApproximate
+String _unselectedPatternMode(String mode) => switch (mode) {
+  'Jeepney' || 'E-jeep' || 'City bus (PUB)' || 'Walk' => mode,
+  _ => 'Jeepney',
+};
+
+StrokePattern _unselectedRoutePattern(String mode) => switch (mode) {
+  'LRT-1' || 'LRT-2' => StrokePattern.dashed(segments: const [10, 5]),
+  'Walk' => const StrokePattern.dotted(),
+  'Jeepney' || 'E-jeep' || 'City bus (PUB)' => _modePattern(mode),
+  _ => StrokePattern.dashed(segments: const [10, 5]),
+};
+
+StrokePattern _ridePattern(TransportLeg leg) => leg.geometryIsApproximate
     ? StrokePattern.dashed(segments: const [5, 5])
     : _modePattern(leg.transportMode);
 

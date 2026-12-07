@@ -267,35 +267,28 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
     ],
   );
 
-  Widget _buildDesktopLayout(QuickRouteState state) => LayoutBuilder(
-    builder: (context, constraints) {
-      final locationWidth = (constraints.maxWidth * 0.22)
-          .clamp(280.0, 330.0)
-          .toDouble();
-      final detailsWidth = (constraints.maxWidth * 0.30)
-          .clamp(360.0, 440.0)
-          .toDouble();
-      return Row(
-        children: [
-          SizedBox(
-            width: locationWidth,
-            child: _buildLocationPanel(state, compact: false),
-          ),
-          const Expanded(child: IgnorePointer(child: SizedBox.expand())),
-          SizedBox(
-            width: detailsWidth,
-            child: TripDetailsSheet(
-              docked: true,
-              onEditLocation: () =>
-                  selectLocation(isOrigin: state.originPlace == null),
-              onTryNearbyStops: () => selectLocation(isOrigin: true),
-              onWalkPartway: () => selectLocation(isOrigin: false),
-              onStartNavigation: _startNavigation,
+  Widget _buildDesktopLayout(QuickRouteState state) => Row(
+    children: [
+      SizedBox(
+        width: 400,
+        child: Column(
+          children: [
+            _buildLocationPanel(state, compact: true),
+            Expanded(
+              child: TripDetailsSheet(
+                docked: true,
+                onEditLocation: () =>
+                    selectLocation(isOrigin: state.originPlace == null),
+                onTryNearbyStops: () => selectLocation(isOrigin: true),
+                onWalkPartway: () => selectLocation(isOrigin: false),
+                onStartNavigation: _startNavigation,
+              ),
             ),
-          ),
-        ],
-      );
-    },
+          ],
+        ),
+      ),
+      const Expanded(child: IgnorePointer(child: SizedBox.expand())),
+    ],
   );
 }
 

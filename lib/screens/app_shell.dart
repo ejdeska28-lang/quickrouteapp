@@ -103,7 +103,7 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
     final planner = index == 1;
     final home = index == 0;
     final leftPanelWidth = planner && !pinMode && layout == QuickRouteLayout.web
-        ? 280.0
+        ? 400.0
         : 0.0;
     final rightPanelWidth = pinMode
         ? 0.0
@@ -111,14 +111,12 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
         ? layout == QuickRouteLayout.web
               ? 400.0
               : 0.0
-        : planner && layout == QuickRouteLayout.web
-        ? 360.0
         : 0.0;
     final bottomPanelFraction = planner && !pinMode
         ? phone
-              ? 0.40
+              ? 0.75
               : layout == QuickRouteLayout.tablet
-              ? 0.42
+              ? 0.60
               : 0.0
         : 0.0;
 

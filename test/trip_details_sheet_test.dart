@@ -761,20 +761,21 @@ J1,jeepney
     expect(state.selectedRoute.totalFare, greaterThan(0));
     expect(state.selectedFare, state.selectedRoute.fareForPassenger('Student'));
     expect(state.selectedFare, lessThan(state.selectedRoute.totalFare));
-    expect(find.text('Fare comparison'), findsOneWidget);
-    expect(find.text('Per-leg breakdown'), findsOneWidget);
+    expect(find.text('Fare comparison'), findsNothing);
+    expect(find.text('Per-leg breakdown'), findsNothing);
+    expect(find.text('Fare basis'), findsOneWidget);
     expect(
-      find.textContaining('fixture · Effective 2026-09-28'),
+      find.text('Student: ₱${state.selectedFare!.toStringAsFixed(2)}'),
       findsOneWidget,
     );
-    expect(find.text('Student'), findsWidgets);
-    expect(find.text('Regular fare: ₱14.00'), findsNothing);
+    expect(find.textContaining('Student'), findsWidgets);
+    expect(find.text('Regular: ₱14.00'), findsNothing);
 
     await state.setPassengerType('Regular');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(state.passengerType, 'Regular');
-    expect(find.text('Regular fare: ₱14.00'), findsOneWidget);
+    expect(find.text('Regular: ₱14.00'), findsOneWidget);
   });
 
   testWidgets('inline search selects a keyboard-highlighted suggestion', (
