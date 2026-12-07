@@ -82,9 +82,11 @@ void main() {
 
     expect(state.routes, isNotEmpty);
     expect(
-      state.routes.every(
-        (route) => route.dataSource == LocalGtfsPlanner.dataSource,
-      ),
+      state.routes
+          .where(
+            (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+          )
+          .every((route) => route.dataSource == LocalGtfsPlanner.dataSource),
       isTrue,
     );
     expect(find.text('Optimal · Recommended'), findsOneWidget);

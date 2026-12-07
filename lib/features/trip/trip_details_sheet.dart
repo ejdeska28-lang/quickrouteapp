@@ -273,9 +273,9 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
         ),
         if (state.isApiRouteLoading)
           Text(
-            state.hasActiveTrip
-                ? 'Checking the backend; showing the local GTFS fallback meanwhile.'
-                : 'Checking for backend transit routes.',
+            state.hasTransitOptions
+                ? 'Checking the backend; showing available routes meanwhile.'
+                : 'Checking for backend transit routes; showing the walking option meanwhile.',
             style: const TextStyle(color: Color(0xFF887775), fontSize: 12),
           ),
         if (state.apiRouteNotice case final notice?)

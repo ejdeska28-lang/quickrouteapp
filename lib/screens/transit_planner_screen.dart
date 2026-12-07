@@ -55,7 +55,7 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
       state.setDestinationPlace(place);
     }
     setState(() {
-      _showTripDetails = state.hasActiveTrip;
+      _showTripDetails = state.hasPlannedTrip;
     });
     final nextField = state.originPlace == null
         ? _originSearchKey
@@ -369,7 +369,7 @@ class _LocationPanel extends StatelessWidget {
         FilledButton.icon(
           onPressed: state.hasPlannedTrip ? onFindRoutes : null,
           icon: const Icon(Icons.route),
-          label: const Text('Find routes'),
+          label: const Text('Trip details'),
         ),
         if (!state.hasPlannedTrip)
           const Padding(

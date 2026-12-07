@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:quickroute/core/trip_state.dart';
 import 'package:quickroute/data/mock_places.dart';
+import 'package:quickroute/data/local_gtfs_planner.dart';
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
@@ -53,6 +54,7 @@ void main() {
       clock: () => DateTime(2026, 12, 6, 0, 41),
     );
     await state.transitDataReady;
+    await Future<void>.delayed(Duration.zero);
     await state.setPreferredTransports({'LRT-1'});
     await state.setMaximumWalkingDistance(0);
     final origin = Place(
@@ -73,7 +75,8 @@ void main() {
       ..setOriginPlace(origin)
       ..setDestinationPlace(destination);
 
-    expect(state.routes, isEmpty);
+    expect(state.routes, hasLength(1));
+    expect(state.routes.single.legs.single.transportMode, 'Walk');
     final selectedDeparture = DateTime(2026, 12, 7, 8);
     await state.setDepartureTime(selectedDeparture);
 
@@ -94,6 +97,162 @@ void main() {
     await state.setDepartureTime(DateTime(2027, 12, 7, 8));
     expect(state.departureChoice, 'Dec 7, 2027 · 8:00 AM');
   });
+
+  test('choosing a new trip before preferences load keeps Leave now', () async {
+    SharedPreferences.setMockInitialValues({
+      'quickroute.departure': '2026-12-07T08:00:00.000',
+    });
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 12, 6, 0, 41),
+    );
+    addTearDown(state.dispose);
+    state
+      ..setOriginPlace(mockPlaces.firstWhere((place) => place.id == 'sampaloc'))
+      ..setDestinationPlace(
+        mockPlaces.firstWhere((place) => place.id == 'taft-pedro-gil'),
+      );
+
+    await state.transitDataReady;
+
+    expect(state.selectedDepartureTime, isNull);
+    expect(state.departureChoice, 'Leave now');
+  });
+
+  test(
+    'shows only services available now and always includes walking',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final planner = LocalGtfsPlanner.fromCsvTexts(
+        stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,North Terminal,14.56,120.98
+B,South Terminal,14.57,120.98
+''',
+        routes: '''
+route_id,route_short_name,route_long_name
+L1,LRT-1,LRT service
+J1,J1,Jeepney service
+''',
+        trips: '''
+trip_id,route_id
+L1-trip,L1
+J1-trip,J1
+''',
+        stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+L1-trip,1,A,06:00:00,06:00:00
+L1-trip,2,B,06:20:00,06:20:00
+J1-trip,1,A,06:00:00,06:00:00
+J1-trip,2,B,06:25:00,06:25:00
+''',
+        frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+L1-trip,06:00:00,22:00:00,600,0
+J1-trip,05:00:00,23:59:00,900,0
+''',
+        routeModes: '''
+route_id,mode
+L1,lrt1
+J1,jeepney
+''',
+        fareConfig: '''
+{
+  "modes": {
+    "lrt1": {
+      "verified": true,
+      "type": "distance",
+      "base_fare": 15,
+      "base_km": 0,
+      "per_km": 1,
+      "discounted_base_fare": 12,
+      "discounted_per_km": 1,
+      "round_to": 1,
+      "effective": "2026-01-01",
+      "source": "fixture",
+      "note": "Fixture fare."
+    },
+    "jeepney": {
+      "verified": true,
+      "base_fare": 14,
+      "base_km": 4,
+      "per_km": 2,
+      "discounted_base_fare": 11.2,
+      "discounted_per_km": 1.6,
+      "round_to": 0.25,
+      "effective": "2026-01-01",
+      "source": "fixture",
+      "note": "Fixture fare."
+    }
+  }
+}
+''',
+      );
+      var now = DateTime(2026, 12, 7, 23);
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(),
+        gtfsLoader: () async => planner,
+        clock: () => now,
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+      await Future<void>.delayed(Duration.zero);
+
+      final origin = Place(
+        id: 'origin',
+        name: 'North Terminal',
+        area: 'Manila',
+        type: PlaceType.stop,
+        location: const LatLng(14.56, 120.98),
+      );
+      final destination = Place(
+        id: 'destination',
+        name: 'South Terminal',
+        area: 'Manila',
+        type: PlaceType.stop,
+        location: const LatLng(14.57, 120.98),
+      );
+      state
+        ..setOriginPlace(origin)
+        ..setDestinationPlace(destination);
+
+      var availableModes = state.routes
+          .expand((route) => route.legs)
+          .map((leg) => leg.transportMode)
+          .toSet();
+      expect(availableModes, contains('Walk'));
+      expect(availableModes, contains('Jeepney'));
+      expect(availableModes, isNot(contains('LRT-1')));
+
+      await state.setDepartureTime(DateTime(2026, 12, 7, 21));
+      expect(state.selectedDepartureTime, DateTime(2026, 12, 7, 21));
+      availableModes = state.routes
+          .expand((route) => route.legs)
+          .map((leg) => leg.transportMode)
+          .toSet();
+      expect(availableModes, contains('LRT-1'));
+
+      now = DateTime(2026, 12, 7, 23);
+      state.setDestinationPlace(
+        Place(
+          id: 'new-destination',
+          name: destination.name,
+          area: destination.area,
+          type: destination.type,
+          location: destination.location,
+        ),
+      );
+      expect(state.selectedDepartureTime, isNull);
+      expect(state.departureChoice, 'Leave now');
+      availableModes = state.routes
+          .expand((route) => route.legs)
+          .map((leg) => leg.transportMode)
+          .toSet();
+      expect(availableModes, contains('Walk'));
+      expect(availableModes, contains('Jeepney'));
+      expect(availableModes, isNot(contains('LRT-1')));
+    },
+  );
 
   test('recentring home map preserves the selected trip endpoints', () async {
     SharedPreferences.setMockInitialValues({});
@@ -145,10 +304,20 @@ void main() {
 
     expect(state.routes, isNotEmpty);
     expect(
-      state.routes.every(
-        (route) =>
-            route.dataSource == 'Sakay.ph / DOTC GTFS (2013–2015)' &&
-            route.walkingDistance <= state.maximumWalkingDistance,
+      state.routes
+          .where(
+            (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+          )
+          .every(
+            (route) =>
+                route.dataSource == 'Sakay.ph / DOTC GTFS (2013–2015)' &&
+                route.walkingDistance <= state.maximumWalkingDistance,
+          ),
+      isTrue,
+    );
+    expect(
+      state.routes.any(
+        (route) => route.legs.every((leg) => leg.transportMode == 'Walk'),
       ),
       isTrue,
     );
@@ -225,8 +394,14 @@ void main() {
     expect(state.isRouteGeometryLoading, isFalse);
   });
 
-  testWidgets('selecting From and To enables Find routes', (tester) async {
+  testWidgets('selecting From and To automatically opens trip details', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final state = QuickRouteState(
       routeGeometryService: FakeRouteGeometryService(),
     );
@@ -267,10 +442,8 @@ void main() {
 
     expect(state.originPlace?.id, 'bambang');
     expect(state.destinationPlace?.id, 'eac');
-    final findRoutes = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Find routes'),
-    );
-    expect(findRoutes.onPressed, isNotNull);
+    expect(find.text('Trip Details'), findsOneWidget);
+    expect(state.hasActiveTrip, isTrue);
 
     await tester.tap(find.text('Leave now'));
     await tester.pump();
@@ -440,8 +613,11 @@ void main() {
       ..setDestinationPlace(destination);
 
     expect(state.modeRoutes, isNotEmpty);
+    final transitRoutes = state.modeRoutes.where(
+      (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
     expect(
-      state.modeRoutes.every((route) {
+      transitRoutes.every((route) {
         final rides = route.legs
             .where((leg) => leg.transportMode != 'Walk')
             .toList();
@@ -463,9 +639,15 @@ void main() {
     state
       ..setOriginPlace(farOrigin)
       ..setDestinationPlace(farDestination);
-    expect(state.modeRoutes, isEmpty);
-    expect(state.routes, isEmpty);
-    expect(state.hasActiveTrip, isFalse);
+    expect(
+      state.modeRoutes.where(
+        (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+      ),
+      isEmpty,
+    );
+    expect(state.routes, hasLength(1));
+    expect(state.routes.single.legs.single.transportMode, 'Walk');
+    expect(state.hasActiveTrip, isTrue);
   });
 
   test('LRT-only filtering uses GTFS stops and route metadata', () async {
@@ -504,12 +686,14 @@ void main() {
       ),
       isTrue,
     );
-    final selectedRoute = state.routes.first;
+    final selectedRoute = state.routes.firstWhere(
+      (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
     expect(selectedRoute.dataSource, 'Sakay.ph / DOTC GTFS (2013–2015)');
     expect(selectedRoute.geometry?.first, origin.location);
     expect(selectedRoute.geometry?.last, destination.location);
     expect(
-      state.routes.single.legs
+      selectedRoute.legs
           .where((leg) => leg.transportMode != 'Walk')
           .every((leg) => leg.originPlace!.id != leg.destinationPlace!.id),
       isTrue,
@@ -565,7 +749,11 @@ void main() {
       ..setDestinationPlace(destination);
     await tester.pump();
 
-    state.selectRoute(state.routes.single);
+    state.selectRoute(
+      state.routes.firstWhere(
+        (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+      ),
+    );
     await state.setPassengerType('Student');
     await tester.pump();
 

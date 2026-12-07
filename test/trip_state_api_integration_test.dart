@@ -56,7 +56,8 @@ void main() {
       await tester.pump();
 
       expect(state.routeSource, 'Backend API');
-      expect(state.routes, hasLength(1));
+      expect(state.routes, hasLength(2));
+      expect(state.routes.last.legs.single.transportMode, 'Walk');
       expect(state.selectedRoute.durationAvailable, isFalse);
       expect(state.selectedRoute.fareForPassenger('Regular'), isNull);
       expect(find.text('Route source: Backend API'), findsOneWidget);
@@ -114,7 +115,7 @@ void main() {
   });
 
   testWidgets(
-    'empty API results explain next steps and keep recovery actions',
+    'empty API results provide a walking alternative and explain why',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final emptyPlan = _unknownFarePlan()..['routes'] = <Object?>[];
@@ -145,14 +146,14 @@ void main() {
       await _waitForApi(state);
       await tester.pump();
 
-      expect(state.routeSource, 'No route found');
+      expect(state.routeSource, 'Walking only');
+      expect(state.routes, hasLength(1));
+      expect(state.routes.single.legs.single.transportMode, 'Walk');
       expect(
         find.textContaining('GTFS feed may have incomplete service coverage'),
         findsOneWidget,
       );
-      expect(find.text('Edit locations'), findsOneWidget);
-      expect(find.text('Try nearby stops'), findsOneWidget);
-      expect(find.text('Walk part of the way'), findsOneWidget);
+      expect(find.text('Walk entire route'), findsOneWidget);
     },
   );
 
@@ -200,8 +201,9 @@ void main() {
       ..setOriginPlace(_place('outside', 14.6, 121.1))
       ..setDestinationPlace(_place('destination', 14.57, 120.98));
 
-    expect(state.routes, isEmpty);
-    expect(state.routeSource, 'Outside supported transit area');
+    expect(state.routes, hasLength(1));
+    expect(state.routes.single.legs.single.transportMode, 'Walk');
+    expect(state.routeSource, 'Walking only');
     expect(
       state.apiRouteNotice,
       contains('outside the supported transit area'),

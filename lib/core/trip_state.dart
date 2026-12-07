@@ -119,6 +119,7 @@ class QuickRouteState extends ChangeNotifier {
   bool _routeListView = false;
   String _departureChoice = 'Leave now';
   DateTime? _selectedDepartureTime;
+  bool _departureChangedBeforePreferencesLoad = false;
   int? _selectedLegIndex;
   int _navigationStepIndex = 0;
   bool _isNavigating = false;
@@ -181,6 +182,9 @@ class QuickRouteState extends ChangeNotifier {
   int get homeRecenterVersion => _homeRecenterVersion;
   bool get hasPlannedTrip => _originPlace != null && _destinationPlace != null;
   bool get hasActiveTrip => hasPlannedTrip && _routes.isNotEmpty;
+  bool get hasTransitOptions => _routes.any(
+    (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+  );
   String get origin => _originPlace?.name ?? 'Starting point';
   String get destination => _destinationPlace?.name ?? 'Destination';
   List<LatLng> get selectedRouteGeometry =>
@@ -222,25 +226,27 @@ class QuickRouteState extends ChangeNotifier {
     _stepFreeRoutes = prefs.getBool(_stepFreeRoutesKey) ?? false;
     _navigationAlerts = prefs.getString(_navigationAlertsKey) ?? 'Voice';
     _routeListView = prefs.getBool(_routeListViewKey) ?? false;
-    final storedDeparture = prefs.getString(_departureKey) ?? 'Leave now';
-    if (storedDeparture == 'Leave now') {
-      _departureChoice = storedDeparture;
-      _selectedDepartureTime = null;
-    } else {
-      final parsedDeparture = DateTime.tryParse(storedDeparture);
-      if (parsedDeparture != null) {
-        _setDepartureDisplay(parsedDeparture);
+    if (!_departureChangedBeforePreferencesLoad) {
+      final storedDeparture = prefs.getString(_departureKey) ?? 'Leave now';
+      if (storedDeparture == 'Leave now') {
+        _departureChoice = storedDeparture;
+        _selectedDepartureTime = null;
       } else {
-        final legacyTime = RegExp(
-          r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
-          caseSensitive: false,
-        ).firstMatch(storedDeparture);
-        if (legacyTime == null) {
-          _departureChoice = 'Leave now';
-          _selectedDepartureTime = null;
+        final parsedDeparture = DateTime.tryParse(storedDeparture);
+        if (parsedDeparture != null) {
+          _setDepartureDisplay(parsedDeparture);
         } else {
-          final now = _clock();
-          _setDepartureDisplay(_dateTimeForClock(now, legacyTime));
+          final legacyTime = RegExp(
+            r'(\d{1,2}):(\d{2})\s*(AM|PM)$',
+            caseSensitive: false,
+          ).firstMatch(storedDeparture);
+          if (legacyTime == null) {
+            _departureChoice = 'Leave now';
+            _selectedDepartureTime = null;
+          } else {
+            final now = _clock();
+            _setDepartureDisplay(_dateTimeForClock(now, legacyTime));
+          }
         }
       }
     }
@@ -321,10 +327,12 @@ class QuickRouteState extends ChangeNotifier {
     final origin = _originPlace;
     _originPlace = _destinationPlace;
     _destinationPlace = origin;
+    _resetDepartureForNewTrip();
     _updateRoutes();
   }
 
   void clearTrip() {
+    _resetDepartureForNewTrip();
     _originPlace = null;
     _destinationPlace = null;
     _routes = const [];
@@ -506,15 +514,31 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   void setOriginPlace(Place? place) {
-    if (_originPlace?.id != place?.id) _showRouteDetails = false;
+    if (_placeChanged(_originPlace, place)) {
+      _showRouteDetails = false;
+      _resetDepartureForNewTrip();
+    }
     _originPlace = place;
     _updateRoutes();
   }
 
   void setDestinationPlace(Place? place) {
-    if (_destinationPlace?.id != place?.id) _showRouteDetails = false;
+    if (_placeChanged(_destinationPlace, place)) {
+      _showRouteDetails = false;
+      _resetDepartureForNewTrip();
+    }
     _destinationPlace = place;
     _updateRoutes();
+  }
+
+  bool _placeChanged(Place? current, Place? next) =>
+      current?.id != next?.id || current?.location != next?.location;
+
+  void _resetDepartureForNewTrip() {
+    _departureChangedBeforePreferencesLoad = true;
+    if (_selectedDepartureTime == null) return;
+    _selectedDepartureTime = null;
+    _departureChoice = 'Leave now';
   }
 
   void setPreviewPlace(Place? place) {
@@ -562,12 +586,13 @@ class QuickRouteState extends ChangeNotifier {
 
     final planner = _gtfsPlanner;
     if (planner == null) {
-      _routes = const [];
-      _modeRoutes = const [];
-      _selectedRoute = _emptyRoute;
+      final walkingRoute = _walkingAlternative(origin, destination);
+      _routes = [walkingRoute];
+      _modeRoutes = _routes;
+      _selectedRoute = walkingRoute;
       _routeSource = _transitPlanner.isConfigured
           ? 'Backend API'
-          : 'Local GTFS';
+          : 'Walking only';
       notifyListeners();
       _tryLoadApiRoutes(origin, destination);
       return;
@@ -583,16 +608,18 @@ class QuickRouteState extends ChangeNotifier {
         destination.name,
     ];
     if (outsidePlaces.isNotEmpty) {
-      _routes = const [];
-      _modeRoutes = const [];
-      _selectedRoute = _emptyRoute;
+      final walkingRoute = _walkingAlternative(origin, destination);
+      _routes = [walkingRoute];
+      _modeRoutes = _routes;
+      _selectedRoute = walkingRoute;
       _selectedLegIndex = null;
       _isNavigating = false;
       _navigationStepIndex = 0;
-      _routeSource = 'Outside supported transit area';
+      _routeSource = 'Walking only';
       _apiRouteNotice =
           '${outsidePlaces.join(' and ')} ${outsidePlaces.length == 1 ? 'is' : 'are'} '
-          'outside the supported transit area. Choose locations within '
+          'outside the supported transit area. Showing a walking alternative; '
+          'transit routes require locations within '
           '${LocalGtfsPlanner.maximumSnapDistanceMeters} metres of a GTFS stop.';
       notifyListeners();
       return;
@@ -605,20 +632,15 @@ class QuickRouteState extends ChangeNotifier {
       departureTime: _departureTimeForChoice(),
       allowedModes: _preferredTransportModes,
     );
-    _modeRoutes = candidates;
-    _routeSource = _transitPlanner.isConfigured
-        ? 'Local GTFS fallback'
-        : 'Local GTFS';
-    if (candidates.isEmpty) {
-      _routes = const [];
-      _selectedRoute = _emptyRoute;
-      _selectedLegIndex = null;
-      _isNavigating = false;
-      _navigationStepIndex = 0;
-      notifyListeners();
-      _tryLoadApiRoutes(origin, destination);
-      return;
-    }
+    final walkingRoute = _walkingAlternative(origin, destination);
+    _modeRoutes = [...candidates, walkingRoute];
+    _routeSource = candidates.isNotEmpty
+        ? _transitPlanner.isConfigured
+              ? 'Local GTFS fallback'
+              : 'Local GTFS'
+        : _transitPlanner.isConfigured
+        ? 'Backend API'
+        : 'Walking only';
 
     String? previousRanking;
     for (final ranking in const ['Optimal', 'Fastest', 'Cheapest']) {
@@ -627,12 +649,13 @@ class QuickRouteState extends ChangeNotifier {
         break;
       }
     }
-    _routes = rankRoutes(candidates, passengerType: _passengerType);
-    _selectedRoute = _routes.firstWhere(
+    final rankedRoutes = rankRoutes(candidates, passengerType: _passengerType);
+    _routes = [...rankedRoutes, walkingRoute];
+    _selectedRoute = rankedRoutes.firstWhere(
       (route) => route.tags.contains(previousRanking ?? 'Optimal'),
       orElse: () => _routes.firstWhere(
         (route) => _routeSignature(route) == previousSignature,
-        orElse: () => _routes.isEmpty ? _emptyRoute : _routes.first,
+        orElse: () => walkingRoute,
       ),
     );
     if (_isNavigating && _routeSignature(_selectedRoute) != previousSignature) {
@@ -641,7 +664,7 @@ class QuickRouteState extends ChangeNotifier {
     }
     _selectedLegIndex = null;
     notifyListeners();
-    _loadSelectedRouteGeometry();
+    if (_selectedRoute.id != _emptyRoute.id) _loadSelectedRouteGeometry();
     _tryLoadApiRoutes(origin, destination);
   }
 
@@ -668,35 +691,50 @@ class QuickRouteState extends ChangeNotifier {
           .toList(growable: false);
       final walkingCompatibleRoutes = modeCompatibleRoutes
           .where(
-            (route) => route.walkingDistance <= _maximumWalkingDistance.round(),
+            (route) =>
+                route.legs.every((leg) => leg.transportMode == 'Walk') ||
+                route.walkingDistance <= _maximumWalkingDistance.round(),
           )
           .toList(growable: false);
       final matchingRoutes = walkingCompatibleRoutes;
       if (matchingRoutes.isEmpty) {
         _isApiRouteLoading = false;
-        final hasLocalFallback = _routes.isNotEmpty;
+        final walkingRoute = _walkingAlternative(origin, destination);
+        final localTransitRoutes = _routes
+            .where(_hasTransitLeg)
+            .toList(growable: false);
         _apiRouteNotice = plan.routes.isEmpty
             ? 'No routes were found for this trip at the selected time. The '
                   '2013–2015 GTFS feed may have incomplete service coverage. '
-                  'Try another departure time, allow more transit modes, or '
-                  'choose nearby stops.'
+                  'Try another departure time or nearby stops. Showing a '
+                  'walking alternative.'
             : modeCompatibleRoutes.isEmpty
             ? 'Routes were found, but none match your selected transit modes. '
-                  'Try enabling more modes or choosing nearby stops.'
+                  'Try enabling more modes or nearby stops. Showing a walking '
+                  'alternative.'
             : 'Routes were found, but access or exit walking exceeds your '
                   'maximum. Increase the walking limit in Settings or choose '
-                  'stops closer to transit.';
-        if (hasLocalFallback) {
+                  'stops closer to transit. Showing a walking alternative.';
+        if (localTransitRoutes.isNotEmpty) {
+          _routes = [...localTransitRoutes, walkingRoute];
+          _modeRoutes = _routes;
+          _selectedRoute = localTransitRoutes.first;
           _apiRouteNotice = '$_apiRouteNotice Showing local GTFS fallback.';
           _routeSource = 'Local GTFS fallback';
         } else {
-          _routeSource = 'No route found';
+          _routes = [walkingRoute];
+          _modeRoutes = _routes;
+          _selectedRoute = walkingRoute;
+          _routeSource = 'Walking only';
         }
+        _selectedLegIndex = null;
+        _loadSelectedRouteGeometry();
         notifyListeners();
         return;
       }
-      _routes = matchingRoutes;
-      _modeRoutes = matchingRoutes;
+      final walkingRoute = _walkingAlternative(origin, destination);
+      _routes = [...matchingRoutes, walkingRoute];
+      _modeRoutes = _routes;
       _selectedRoute = matchingRoutes.first;
       _routeSource = 'Backend API';
       _isApiRouteLoading = false;
@@ -706,44 +744,46 @@ class QuickRouteState extends ChangeNotifier {
       _loadSelectedRouteGeometry();
     } on TransitApiUnsupportedAreaException catch (error) {
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
-      _routes = const [];
-      _modeRoutes = const [];
-      _selectedRoute = _emptyRoute;
+      final walkingRoute = _walkingAlternative(origin, destination);
+      _routes = [walkingRoute];
+      _modeRoutes = _routes;
+      _selectedRoute = walkingRoute;
       _selectedLegIndex = null;
       _isNavigating = false;
       _navigationStepIndex = 0;
       _isApiRouteLoading = false;
-      _apiRouteNotice = error.message;
-      _routeSource = 'Outside supported transit area';
+      _apiRouteNotice = '${error.message} Showing a walking alternative.';
+      _routeSource = 'Walking only';
+      _loadSelectedRouteGeometry();
       notifyListeners();
     } on TransitApiException catch (error) {
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
       _isApiRouteLoading = false;
-      final hasLocalFallback = _routes.isNotEmpty;
+      final hasLocalFallback = _routes.any(_hasTransitLeg);
       _apiRouteNotice = hasLocalFallback
           ? 'Backend unavailable. Showing local GTFS fallback. ${error.message}'
-          : 'Backend unavailable and no local GTFS route is available. ${error.message}';
-      _routeSource = hasLocalFallback
-          ? 'Local GTFS fallback'
-          : 'No route found';
+          : 'Backend unavailable. Showing a walking alternative. ${error.message}';
+      _routeSource = hasLocalFallback ? 'Local GTFS fallback' : 'Walking only';
       notifyListeners();
     } on FormatException catch (error) {
       if (_isDisposed || requestId != _apiRoutesRequestId) return;
       _isApiRouteLoading = false;
-      final hasLocalFallback = _routes.isNotEmpty;
+      final hasLocalFallback = _routes.any(_hasTransitLeg);
       _apiRouteNotice = hasLocalFallback
           ? 'Invalid backend route data. Showing local GTFS fallback. ${error.message}'
-          : 'Invalid backend route data and no local GTFS route is available. ${error.message}';
-      _routeSource = hasLocalFallback
-          ? 'Local GTFS fallback'
-          : 'No route found';
+          : 'Invalid backend route data. Showing a walking alternative. ${error.message}';
+      _routeSource = hasLocalFallback ? 'Local GTFS fallback' : 'Walking only';
       notifyListeners();
     }
   }
 
+  bool _hasTransitLeg(DemoRoute route) =>
+      route.legs.any((leg) => leg.transportMode != 'Walk');
+
   bool _matchesPreferredModes(DemoRoute route) =>
       _preferredTransportModes.isEmpty ||
       route.legs.every((leg) {
+        if (leg.transportMode == 'Walk') return true;
         final mode = switch (leg.transportMode) {
           'LRT-1' => 'LRT-1',
           'LRT-2' => 'LRT-2',
@@ -882,6 +922,55 @@ class QuickRouteState extends ChangeNotifier {
   int _distanceMeters(LatLng first, LatLng second) =>
       const Distance().as(LengthUnit.Meter, first, second).round();
 
+  DemoRoute _walkingAlternative(Place origin, Place destination) {
+    final distanceMeters = _distanceMeters(
+      origin.location,
+      destination.location,
+    );
+    final durationMinutes = (distanceMeters / 75).ceil();
+    final walkingLeg = Segment(
+      transportMode: 'Walk',
+      origin: origin.name,
+      destination: destination.name,
+      direction: 'Walk to ${destination.name}',
+      estimatedMinutes: durationMinutes,
+      fare: 0,
+      originPlace: origin,
+      destinationPlace: destination,
+      walkingDistance: distanceMeters,
+      geometry: [origin.location, destination.location],
+      geometryIsApproximate: true,
+      routeName: 'Walk',
+      startName: origin.name,
+      endName: destination.name,
+      distanceMeters: distanceMeters,
+      instructions: 'Walk to ${destination.name}.',
+    );
+    return DemoRoute(
+      id: 'walk-${origin.id}-${destination.id}',
+      label: 'Walking alternative',
+      title: 'Walk entire route',
+      legs: [walkingLeg],
+      estimatedMinutes: durationMinutes,
+      totalFare: 0,
+      transfers: 0,
+      walkingDistance: distanceMeters,
+      isRecommended: false,
+      tags: const {'Walking'},
+      originPlace: origin,
+      destinationPlace: destination,
+      geometry: [origin.location, destination.location],
+      faresByPassengerType: const {
+        'Regular': 0,
+        'Student': 0,
+        'Senior': 0,
+        'PWD': 0,
+      },
+      departureTime: _departureTimeForChoice(),
+      dataSource: 'Walking distance and time are estimates.',
+    );
+  }
+
   Future<void> _loadSelectedRouteGeometry() async {
     final requestId = ++_routeGeometryRequestId;
     final route = _selectedRoute;
@@ -894,6 +983,9 @@ class QuickRouteState extends ChangeNotifier {
     var hasFailure = false;
     String? failureMessage;
     final legs = <TransportLeg>[];
+    var walkingMinutesAdjustment = 0;
+    var walkingDistanceMeters = 0;
+    var hasWalkingLeg = false;
     for (final leg in route.legs) {
       final profile = switch (leg.transportMode) {
         'Walk' => OsrmProfile.walking,
@@ -910,7 +1002,24 @@ class QuickRouteState extends ChangeNotifier {
           destination: path.last,
           profile: profile,
         );
-        legs.add(leg.copyWith(geometry: result.geometry));
+        if (profile == OsrmProfile.walking) {
+          final routedDistance = result.distanceMeters.round();
+          final routedMinutes = (result.durationSeconds / 60).ceil();
+          hasWalkingLeg = true;
+          walkingDistanceMeters += routedDistance;
+          walkingMinutesAdjustment += routedMinutes - leg.estimatedMinutes;
+          legs.add(
+            leg.copyWith(
+              geometry: result.geometry,
+              geometryIsApproximate: false,
+              estimatedMinutes: routedMinutes,
+              walkingDistance: routedDistance,
+              distanceMeters: routedDistance,
+            ),
+          );
+        } else {
+          legs.add(leg.copyWith(geometry: result.geometry));
+        }
       } on OsrmRoutingException catch (error) {
         hasFailure = true;
         failureMessage ??= error.message;
@@ -923,6 +1032,10 @@ class QuickRouteState extends ChangeNotifier {
     final updatedRoute = route.copyWith(
       legs: legs,
       geometry: _joinedGeometry(legs),
+      estimatedMinutes: route.estimatedMinutes + walkingMinutesAdjustment,
+      walkingDistance: hasWalkingLeg
+          ? walkingDistanceMeters
+          : route.walkingDistance,
     );
     _routes = [
       for (final candidate in _routes)
@@ -1051,6 +1164,7 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   Future<void> setDepartureChoice(String value) async {
+    _departureChangedBeforePreferencesLoad = true;
     if (value == 'Leave now') {
       _selectedDepartureTime = null;
       _departureChoice = value;
@@ -1075,6 +1189,7 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   Future<void> setDepartureTime(DateTime value) async {
+    _departureChangedBeforePreferencesLoad = true;
     _setDepartureDisplay(value);
     _updateRoutes();
     final prefs = await SharedPreferences.getInstance();
