@@ -63,10 +63,15 @@ def running_server(
     monkeypatch: pytest.MonkeyPatch,
     fare_calculator: FareCalculator | None = None,
     max_snap_distance_meters: int | None = None,
+    environment: str = "development",
+    cors_origins: str | None = None,
 ):
     monkeypatch.setenv("PORT", "0")
-    monkeypatch.setenv("QUICKROUTE_ENV", "development")
-    monkeypatch.delenv("QUICKROUTE_CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("QUICKROUTE_ENV", environment)
+    if cors_origins is None:
+        monkeypatch.delenv("QUICKROUTE_CORS_ORIGINS", raising=False)
+    else:
+        monkeypatch.setenv("QUICKROUTE_CORS_ORIGINS", cors_origins)
     if max_snap_distance_meters is None:
         monkeypatch.delenv("QUICKROUTE_MAX_SNAP_DISTANCE_METERS", raising=False)
     else:
@@ -470,6 +475,39 @@ def test_development_cors(monkeypatch: pytest.MonkeyPatch) -> None:
         with urlopen(request, timeout=2) as response:
             assert response.status == 204
             assert "POST" in response.headers["Access-Control-Allow-Methods"]
+
+
+def test_production_cors_allows_only_fixed_local_web_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        environment="production",
+        cors_origins="http://localhost:7357",
+    ) as base_url:
+        with get(f"{base_url}/health", "http://localhost:7357") as response:
+            assert response.headers["Access-Control-Allow-Origin"] == (
+                "http://localhost:7357"
+            )
+        request = Request(
+            f"{base_url}/plan",
+            data=b"{}",
+            headers={
+                "Origin": "http://localhost:7357",
+                "Access-Control-Request-Method": "POST",
+            },
+            method="OPTIONS",
+        )
+        with urlopen(request, timeout=2) as response:
+            assert response.status == 204
+            assert response.headers["Access-Control-Allow-Origin"] == (
+                "http://localhost:7357"
+            )
+
+    monkeypatch.setenv("QUICKROUTE_CORS_ORIGINS", "http://localhost:51375")
+    with pytest.raises(ValueError, match="Invalid CORS origin"):
+        create_server(make_test_data(), FixtureFareCalculator())
 
 
 def test_cors_rejects_wildcard(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -63,8 +63,10 @@ or data failures. Request bodies are capped at 16 KiB.
 - The server binds to `0.0.0.0`.
 - `QUICKROUTE_ENV` is `development` or `production`.
 - `QUICKROUTE_CORS_ORIGINS` is an optional comma-separated exact HTTPS origin
-  list in production. Development allows localhost ports 7357 and 55500 by
-  default. Wildcard origins are rejected.
+  list in production. For local Flutter Web testing, production also allows
+  the exact `http://localhost:7357` origin when explicitly configured.
+  Development allows localhost ports 7357 and 55500 by default. Wildcard
+  origins are rejected.
 - `QUICKROUTE_MAX_SNAP_DISTANCE_METERS` defaults to `1000`. An origin or
   destination farther than this distance from every stop in the loaded GTFS
   feed returns `422` with error code `outside_supported_area`.

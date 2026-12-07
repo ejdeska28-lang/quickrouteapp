@@ -20,6 +20,7 @@ MAX_REQUEST_BODY_BYTES = 16 * 1024
 DEFAULT_MAX_SNAP_DISTANCE_METERS = 1000
 DATA_SOURCE = "Sakay.ph / DOTC GTFS"
 DATA_VINTAGE = "2013-2015"
+LOCAL_WEB_DEV_ORIGIN = "http://localhost:7357"
 
 TransitMode = Literal["lrt1", "lrt2", "bus", "jeepney"]
 MANILA_TIMEZONE = timezone(timedelta(hours=8))
@@ -1051,7 +1052,7 @@ def _cors_origins(environment: str) -> tuple[str, ...]:
     if configured is None:
         if environment == "development":
             origins = (
-                "http://localhost:7357",
+                LOCAL_WEB_DEV_ORIGIN,
                 "http://127.0.0.1:7357",
                 "http://localhost:55500",
                 "http://127.0.0.1:55500",
@@ -1079,7 +1080,11 @@ def _cors_origins(environment: str) -> tuple[str, ...]:
             or parsed.fragment
             or not valid_port
             or origin != f"{parsed.scheme}://{parsed.netloc}"
-            or (environment == "production" and parsed.scheme != "https")
+            or (
+                environment == "production"
+                and parsed.scheme != "https"
+                and origin != LOCAL_WEB_DEV_ORIGIN
+            )
         ):
             raise ValueError(f"Invalid CORS origin: {origin!r}.")
         if origin not in normalized:

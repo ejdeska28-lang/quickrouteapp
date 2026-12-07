@@ -10,12 +10,15 @@ The backend reads these variables when the application starts:
 | Variable | Development | Production |
 | --- | --- | --- |
 | `QUICKROUTE_ENV` | `development` (default) | Set to `production` |
-| `QUICKROUTE_CORS_ORIGINS` | Optional comma-separated exact origins; development defaults include ports `7357` and `55500` | Set only to verified HTTPS browser origins; unset means no browser origins are allowed |
+| `QUICKROUTE_CORS_ORIGINS` | Optional comma-separated exact origins; development defaults include ports `7357` and `55500` | Set verified HTTPS origins; `http://localhost:7357` is also allowed for local web testing; unset means no browser origins are allowed |
 | `QUICKROUTE_MAX_SNAP_DISTANCE_METERS` | `1000` | Optional positive integer; sets the maximum distance from a GTFS stop |
 
 Origins must be bare origins (scheme, host, optional port), without a path,
 query, fragment, wildcard, or trailing slash. Production origins must use
-HTTPS. The API permits only the methods and header it currently needs (`GET`,
+HTTPS, except for the exact `http://localhost:7357` origin for local testing.
+Only enable that exception while testing from the local Flutter web app; it
+does not authenticate API requests or make the unauthenticated API private.
+The API permits only the methods and header it currently needs (`GET`,
 `POST`, and `content-type`), and does not enable credentials. Production also
 disables the interactive API documentation endpoints. CORS controls browser
 access; it is not authentication and does not restrict native Flutter clients.
@@ -45,6 +48,13 @@ For a deployment, configure `QUICKROUTE_ENV=production` and provide
 verified. Terminate TLS at a trusted server or reverse proxy and use an HTTPS
 `QUICKROUTE_API_BASE_URL` when building the release app. No production domain
 or server credential is provided by this project.
+
+To test the deployed API from Flutter Web on this machine, set the Render
+environment variable `QUICKROUTE_CORS_ORIGINS` to exactly
+`http://localhost:7357`, then redeploy. Run Edge on port `7357` with
+`--dart-define=QUICKROUTE_API_BASE_URL=https://quickroute-transit-api.onrender.com`.
+Do not use a changing localhost port; other HTTP origins remain rejected in
+production.
 
 For temporary physical-device development, bind Uvicorn to `0.0.0.0` only on a
 trusted network and configure the computer's LAN URL in the debug Flutter
