@@ -10,6 +10,7 @@ import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
 import 'package:quickroute/screens/map_screen.dart';
+import 'package:quickroute/screens/prototype_screens.dart';
 import 'package:quickroute/screens/transit_planner_screen.dart';
 import 'package:quickroute/services/osrm_routing_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -764,10 +765,8 @@ J1,jeepney
     expect(find.text('Fare comparison'), findsNothing);
     expect(find.text('Per-leg breakdown'), findsNothing);
     expect(find.text('Fare basis'), findsOneWidget);
-    expect(
-      find.text('Student: ₱${state.selectedFare!.toStringAsFixed(2)}'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Student:'), findsOneWidget);
+    expect(find.textContaining('Save ₱'), findsWidgets);
     expect(find.textContaining('Student'), findsWidgets);
     expect(find.text('Regular: ₱14.00'), findsNothing);
 
@@ -892,6 +891,38 @@ J1,jeepney
     expect(find.text('Nearest stops to Sampaloc'), findsOneWidget);
   });
 
+  testWidgets('settings remove nonfunctional controls and clarify prototypes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(home: SettingsScreen()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Language'), findsNothing);
+    expect(find.text('Filipino'), findsNothing);
+    expect(find.text('List view of route'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Journey notifications'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('Journey notifications'), findsOneWidget);
+    expect(find.textContaining('Prototype preference only'), findsOneWidget);
+    expect(
+      find.textContaining('Voice and vibration alerts are not implemented'),
+      findsOneWidget,
+    );
+  });
+
   test('accessibility preferences persist locally', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
@@ -904,6 +935,7 @@ J1,jeepney
     await state.setColourBlindSafeRoutes(true);
     await state.setStepFreeRoutes(true);
     await state.setNavigationAlerts('Both');
+    await state.setJourneyNotifications(false);
     await state.setRouteListView(true);
 
     final restored = QuickRouteState(
@@ -918,6 +950,7 @@ J1,jeepney
     expect(restored.colourBlindSafeRoutes, isTrue);
     expect(restored.stepFreeRoutes, isTrue);
     expect(restored.navigationAlerts, 'Both');
+    expect(restored.journeyNotifications, isFalse);
     expect(restored.routeListView, isTrue);
   });
 }

@@ -67,11 +67,8 @@ void main() {
       state.selectRoute(state.selectedRoute);
       await tester.pump();
 
-      expect(
-        find.text('Travel duration and arrival time unavailable'),
-        findsOneWidget,
-      );
-      expect(find.text('Fare unavailable for this leg.'), findsOneWidget);
+      expect(find.textContaining('Duration unavailable'), findsWidgets);
+      expect(find.textContaining('Fare unavailable'), findsWidgets);
       expect(find.text('0 min'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
 
@@ -183,6 +180,86 @@ void main() {
     expect(route.legs.map((leg) => leg.fareForPassenger('Regular')), [10, 15]);
     expect(route.legs.map((leg) => leg.fareForPassenger('Student')), [8, 12]);
   });
+
+  test(
+    'keeps route fare totals when transfer leg quotes are missing',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final plan = <String, Object?>{
+        'routes': [
+          {
+            'id': 'gtfs-transfer-no-leg-fares',
+            'title': 'LRT-1 + Jeepney',
+            'transfers': 1,
+            'estimated_minutes': 30,
+            'walking_distance_meters': 150,
+            'total_fare': 25.0,
+            'fares_by_passenger': {
+              'regular': 25.0,
+              'student': 20.0,
+              'senior': 20.0,
+              'pwd': 20.0,
+            },
+            'legs': [
+              {
+                'route_id': 'L1',
+                'route_name': 'LRT-1',
+                'route_long_name': 'LRT-1',
+                'mode': 'lrt1',
+                'boarding_stop': _stop('A', 'Vito Cruz', 14.58, 120.98),
+                'alighting_stop': _stop('X', 'Quirino', 14.59, 120.99),
+                'stop_count': 1,
+              },
+              {
+                'route_id': 'J1',
+                'route_name': 'J1',
+                'route_long_name': 'Jeepney',
+                'mode': 'jeepney',
+                'boarding_stop': _stop('X', 'Quirino', 14.59, 120.99),
+                'alighting_stop': _stop('B', 'Destination', 14.60, 121),
+                'stop_count': 1,
+              },
+            ],
+          },
+        ],
+        'origin_stop': _stop('A', 'Vito Cruz', 14.58, 120.98),
+        'destination_stop': _stop('B', 'Destination', 14.60, 121),
+        'data_source': 'Sakay.ph / DOTC GTFS',
+        'feed_vintage': '2013-2015',
+        'estimate_disclaimer': 'Transit schedules and fares are estimates.',
+      };
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(),
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async => http.Response(jsonEncode(plan), 200),
+        ),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+
+      state
+        ..setOriginPlace(_place('origin', 14.58, 120.98))
+        ..setDestinationPlace(_place('destination', 14.60, 121));
+      await _waitForApi(state);
+
+      final route = state.selectedRoute;
+      expect(route.fareForPassenger('Regular'), 25);
+      expect(route.fareForPassenger('Student'), 20);
+      expect(route.fareForPassenger('Senior'), 20);
+      expect(route.fareForPassenger('PWD'), 20);
+      for (final leg in route.legs.where(
+        (leg) => leg.transportMode != 'Walk',
+      )) {
+        expect(leg.fareForPassenger('Regular'), isNull);
+        expect(leg.fareForPassenger('Student'), isNull);
+        expect(leg.fareForPassenger('Senior'), isNull);
+        expect(leg.fareForPassenger('PWD'), isNull);
+      }
+    },
+  );
 
   test('rejects places outside the GTFS stop coverage', () async {
     SharedPreferences.setMockInitialValues({});

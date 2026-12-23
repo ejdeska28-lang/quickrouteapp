@@ -54,6 +54,63 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     restoredState.dispose();
   });
+
+  testWidgets('persists saved routes and completed trip history', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const origin = Place(
+      id: 'origin-place',
+      name: 'Origin',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: LatLng(14.560, 120.980),
+    );
+    const destination = Place(
+      id: 'destination-place',
+      name: 'Destination',
+      area: 'Manila',
+      type: PlaceType.stop,
+      location: LatLng(14.570, 120.980),
+    );
+    final firstState = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
+    await tester.pumpWidget(_stateHost(firstState));
+    await tester.pumpAndSettle();
+    firstState
+      ..setOriginPlace(origin)
+      ..setDestinationPlace(destination);
+    await tester.pumpAndSettle();
+
+    expect(firstState.routes, isNotEmpty);
+    final route = firstState.routes.firstWhere(
+      (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
+      orElse: () => firstState.routes.first,
+    );
+    firstState.selectRoute(route);
+    await firstState.toggleSavedRoute(route);
+    firstState.startNavigation();
+    firstState.finishNavigation();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    firstState.dispose();
+
+    final restoredState = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
+    await tester.pumpWidget(_stateHost(restoredState));
+    await tester.pumpAndSettle();
+
+    expect(restoredState.savedRoutes, isNotEmpty);
+    expect(restoredState.savedRoutes.first.id, route.id);
+    expect(restoredState.tripHistory, isNotEmpty);
+    expect(restoredState.tripHistory.first.completed, isTrue);
+    expect(restoredState.tripHistory.first.route.originPlace?.id, origin.id);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    restoredState.dispose();
+  });
 }
 
 Widget _stateHost(QuickRouteState state) => QuickRouteScope(

@@ -276,6 +276,14 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Text(
+          'Route source: ${state.routeSource}',
+          style: const TextStyle(
+            color: Color(0xFF887775),
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         if (state.isApiRouteLoading)
           Text(
             state.hasTransitOptions
@@ -735,13 +743,23 @@ class RouteDetailView extends StatelessWidget {
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
                   const SizedBox(height: 10),
-                  Text(
-                    '${state.passengerType}: ${_formatFare(selectedFare)}',
-                    style: const TextStyle(
-                      color: Color(0xFF5C4C46),
-                      fontWeight: FontWeight.w700,
+                  if (selectedFare != null &&
+                      route.fareForPassenger('Regular') != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        _fareSavingsSummary(
+                          route,
+                          state.passengerType,
+                          selectedFare,
+                        ),
+                        style: const TextStyle(
+                          color: Color(0xFF52785D),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 4),
                   const Tooltip(
                     message: 'Waiting and transfer time are not included.',
@@ -1588,3 +1606,22 @@ double? _passengerFare(QuickRouteState state, DemoRoute route) =>
 
 String _formatFare(double? value) =>
     value == null ? 'Fare unavailable' : '₱${value.toStringAsFixed(2)}';
+
+String _fareSavingsSummary(
+  DemoRoute route,
+  String passengerType,
+  double selectedFare,
+) {
+  final regularFare = route.fareForPassenger('Regular');
+  if (passengerType == 'Regular' || regularFare == null) {
+    return 'Regular: ${_formatFare(regularFare)}';
+  }
+  final savings = regularFare - selectedFare;
+  if (savings <= 0) {
+    return 'Regular: ${_formatFare(regularFare)} · '
+        '$passengerType: ${_formatFare(selectedFare)}';
+  }
+  return 'Regular: ${_formatFare(regularFare)} · '
+      '$passengerType: ${_formatFare(selectedFare)} · '
+      'Save ${_formatFare(savings)}';
+}

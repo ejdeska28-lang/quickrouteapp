@@ -1195,8 +1195,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _notifications = true;
-
   @override
   Widget build(BuildContext context) {
     final state = QuickRouteScope.of(context);
@@ -1304,16 +1302,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 16),
-              const _SettingsSectionTitle('Language'),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'English', label: Text('English')),
-                  ButtonSegment(value: 'Filipino', label: Text('Filipino')),
-                ],
-                selected: {state.language},
-                onSelectionChanged: (values) => state.setLanguage(values.first),
-              ),
-              const SizedBox(height: 16),
               SwitchListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                 tileColor: const Color(0xFFFFF9F0),
@@ -1373,21 +1361,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SwitchListTile(
                 title: const Text('Step-free routes'),
                 subtitle: const Text(
-                  'Sample preference only; elevator and footbridge data is not connected.',
+                  'Prototype preference only; elevator and footbridge availability is not verified.',
                 ),
                 value: state.stepFreeRoutes,
                 onChanged: state.setStepFreeRoutes,
-              ),
-              SwitchListTile(
-                title: const Text('List view of route'),
-                subtitle: const Text('Show route steps as a readable list'),
-                value: state.routeListView,
-                onChanged: state.setRouteListView,
               ),
               const SizedBox(height: 8),
               const Text(
                 'Navigation alerts',
                 style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Voice and vibration alerts are not implemented yet.',
+                style: TextStyle(color: Color(0xFF77747A), fontSize: 13),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -1397,7 +1384,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ChoiceChip(
                       label: Text(alert),
                       selected: state.navigationAlerts == alert,
-                      onSelected: (_) => state.setNavigationAlerts(alert),
+                      onSelected: null,
                     ),
                 ],
               ),
@@ -1410,8 +1397,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   side: const BorderSide(color: Color(0xFFDDCBB7)),
                 ),
                 title: const Text('Journey notifications'),
-                value: _notifications,
-                onChanged: (value) => setState(() => _notifications = value),
+                value: state.journeyNotifications,
+                onChanged: state.setJourneyNotifications,
               ),
               const SizedBox(height: 16),
               Card(

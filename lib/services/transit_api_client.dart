@@ -309,10 +309,13 @@ class TransitApiUnsupportedAreaException extends TransitApiException {
 }
 
 class TransitPlanner {
-  TransitPlanner({http.Client? client, Uri? baseUri})
-    : _client = client ?? http.Client(),
-      _baseUri = baseUri ?? _defaultBaseUri(),
-      _baseUriOverride = baseUri;
+  TransitPlanner({
+    http.Client? client,
+    Uri? baseUri,
+    this.requestTimeout = const Duration(seconds: 60),
+  }) : _client = client ?? http.Client(),
+       _baseUri = baseUri ?? _defaultBaseUri(),
+       _baseUriOverride = baseUri;
 
   final http.Client _client;
   final Uri _baseUri;
@@ -321,7 +324,7 @@ class TransitPlanner {
       kReleaseMode ||
       _baseUriOverride != null;
   final Uri? _baseUriOverride;
-  static const _requestTimeout = Duration(seconds: 15);
+  final Duration requestTimeout;
   static const _productionApiBaseUrl =
       'https://quickroute-transit-api.onrender.com';
 
@@ -402,7 +405,7 @@ class TransitPlanner {
             headers: const {'content-type': 'application/json'},
             body: jsonEncode(body),
           )
-          .timeout(_requestTimeout);
+          .timeout(requestTimeout);
       _ensureSuccess(response, uri);
       return response;
     } on TimeoutException {

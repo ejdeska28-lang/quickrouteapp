@@ -167,6 +167,32 @@ void main() {
     );
   });
 
+  test('maps slow backend responses to timeout exceptions', () async {
+    final client = TransitPlanner(
+      client: MockClient((_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        return http.Response('{}', 200);
+      }),
+      baseUri: Uri.parse('https://api.example.com'),
+      requestTimeout: const Duration(milliseconds: 10),
+    );
+    addTearDown(client.close);
+
+    await expectLater(
+      client.planRoute(
+        origin: const LatLng(14.58, 120.98),
+        destination: const LatLng(14.60, 121),
+      ),
+      throwsA(
+        isA<TransitApiException>().having(
+          (error) => error.message,
+          'message',
+          'The transit API request timed out.',
+        ),
+      ),
+    );
+  });
+
   test('exposes unsupported transit coverage as a distinct error', () async {
     final client = TransitPlanner(
       client: MockClient(

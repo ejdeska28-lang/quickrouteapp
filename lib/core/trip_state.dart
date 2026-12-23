@@ -107,10 +107,16 @@ class QuickRouteState extends ChangeNotifier {
   static const _stepFreeRoutesKey = 'quickroute.accessibility.stepFreeRoutes';
   static const _navigationAlertsKey =
       'quickroute.accessibility.navigationAlerts';
+  static const _journeyNotificationsKey =
+      'quickroute.accessibility.journeyNotifications';
   static const _routeListViewKey = 'quickroute.accessibility.routeListView';
   static const _departureKey = 'quickroute.departure';
   static const _savedPlacesKey = 'quickroute.savedPlaces';
   static const _recentPlacesKey = 'quickroute.recentPlaces';
+  static const _savedRoutesKey = 'quickroute.savedRoutes';
+  static const _tripHistoryKey = 'quickroute.tripHistory';
+  static const _savedRouteLimit = 20;
+  static const _tripHistoryLimit = 30;
 
   String _passengerType = 'Regular';
   Set<String> _preferredTransportModes = {
@@ -129,6 +135,7 @@ class QuickRouteState extends ChangeNotifier {
   bool _colourBlindSafeRoutes = false;
   bool _stepFreeRoutes = false;
   String _navigationAlerts = 'Voice';
+  bool _journeyNotifications = true;
   bool _routeListView = false;
   String _departureChoice = 'Leave now';
   DateTime? _selectedDepartureTime;
@@ -171,6 +178,7 @@ class QuickRouteState extends ChangeNotifier {
   bool get colourBlindSafeRoutes => _colourBlindSafeRoutes;
   bool get stepFreeRoutes => _stepFreeRoutes;
   String get navigationAlerts => _navigationAlerts;
+  bool get journeyNotifications => _journeyNotifications;
   bool get routeListView => _routeListView;
   String get departureChoice => _departureChoice;
   DateTime? get selectedDepartureTime => _selectedDepartureTime;
@@ -239,6 +247,7 @@ class QuickRouteState extends ChangeNotifier {
     _colourBlindSafeRoutes = prefs.getBool(_colourBlindRoutesKey) ?? false;
     _stepFreeRoutes = prefs.getBool(_stepFreeRoutesKey) ?? false;
     _navigationAlerts = prefs.getString(_navigationAlertsKey) ?? 'Voice';
+    _journeyNotifications = prefs.getBool(_journeyNotificationsKey) ?? true;
     _routeListView = prefs.getBool(_routeListViewKey) ?? false;
     if (!_departureChangedBeforePreferencesLoad) {
       final storedDeparture = prefs.getString(_departureKey) ?? 'Leave now';
@@ -275,6 +284,18 @@ class QuickRouteState extends ChangeNotifier {
       _recentPlaces
         ..clear()
         ..addAll(_placesByIds(recentIds));
+    }
+    final savedRouteJson = prefs.getStringList(_savedRoutesKey);
+    if (savedRouteJson != null) {
+      _savedRoutes
+        ..clear()
+        ..addAll(_decodePersistedRoutes(savedRouteJson));
+    }
+    final tripHistoryJson = prefs.getStringList(_tripHistoryKey);
+    if (tripHistoryJson != null) {
+      _tripHistory
+        ..clear()
+        ..addAll(_decodePersistedTripHistory(tripHistoryJson));
     }
     _updateRoutes();
   }
@@ -334,7 +355,7 @@ class QuickRouteState extends ChangeNotifier {
     (savedRoute) => _routeSignature(savedRoute) == _routeSignature(route),
   );
 
-  void toggleSavedRoute(DemoRoute route) {
+  Future<void> toggleSavedRoute(DemoRoute route) async {
     final savedIndex = _savedRoutes.indexWhere(
       (savedRoute) => _routeSignature(savedRoute) == _routeSignature(route),
     );
@@ -342,8 +363,12 @@ class QuickRouteState extends ChangeNotifier {
       _savedRoutes.removeAt(savedIndex);
     } else {
       _savedRoutes.add(route);
+      if (_savedRoutes.length > _savedRouteLimit) {
+        _savedRoutes.removeRange(0, _savedRoutes.length - _savedRouteLimit);
+      }
     }
     notifyListeners();
+    await _persistSavedRoutes();
   }
 
   void swapLocations() {
@@ -386,6 +411,10 @@ class QuickRouteState extends ChangeNotifier {
         completed: false,
       ),
     );
+    if (_tripHistory.length > _tripHistoryLimit) {
+      _tripHistory.removeRange(_tripHistoryLimit, _tripHistory.length);
+    }
+    unawaited(_persistTripHistory());
     notifyListeners();
   }
 
@@ -408,6 +437,7 @@ class QuickRouteState extends ChangeNotifier {
             _routeSignature(_selectedRoute)) {
       _tripHistory[0] = _tripHistory.first.copyWith(completed: true);
     }
+    unawaited(_persistTripHistory());
     _selectedLegIndex = null;
     notifyListeners();
   }
@@ -452,6 +482,319 @@ class QuickRouteState extends ChangeNotifier {
     await prefs.setStringList(_recentPlacesKey, const []);
   }
 
+  Future<void> _persistSavedRoutes() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _savedRoutesKey,
+      _savedRoutes.map(_serializeRoute).toList(growable: false),
+    );
+  }
+
+  Future<void> _persistTripHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _tripHistoryKey,
+      _tripHistory
+          .map(
+            (item) => jsonEncode({
+              'route': jsonDecode(_serializeRoute(item.route)),
+              'startedAt': item.startedAt.toIso8601String(),
+              'completed': item.completed,
+            }),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  Iterable<DemoRoute> _decodePersistedRoutes(List<String> values) sync* {
+    for (final value in values) {
+      final route = _decodeRoute(value);
+      if (route != null) yield route;
+    }
+  }
+
+  Iterable<TripHistoryItem> _decodePersistedTripHistory(
+    List<String> values,
+  ) sync* {
+    for (final value in values) {
+      try {
+        final decoded = jsonDecode(value);
+        if (decoded is! Map<String, dynamic>) continue;
+        final routeValue = decoded['route'];
+        final startedAtValue = decoded['startedAt'];
+        final completedValue = decoded['completed'];
+        if (routeValue is! Map<String, dynamic> ||
+            startedAtValue is! String ||
+            completedValue is! bool) {
+          continue;
+        }
+        final route = _decodeRoute(jsonEncode(routeValue));
+        final startedAt = DateTime.tryParse(startedAtValue);
+        if (route == null || startedAt == null) continue;
+        yield TripHistoryItem(
+          route: route,
+          startedAt: startedAt,
+          completed: completedValue,
+        );
+      } on FormatException {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+  }
+
+  Map<String, Object?> _serializeLatLng(LatLng point) => {
+    'latitude': point.latitude,
+    'longitude': point.longitude,
+  };
+
+  Map<String, Object?> _serializeSegment(Segment segment) => {
+    'transportMode': segment.transportMode,
+    'origin': segment.origin,
+    'destination': segment.destination,
+    'direction': segment.direction,
+    'estimatedMinutes': segment.estimatedMinutes,
+    'fare': segment.fare,
+    'originPlace': segment.originPlace == null
+        ? null
+        : jsonDecode(_serializePlace(segment.originPlace!)),
+    'destinationPlace': segment.destinationPlace == null
+        ? null
+        : jsonDecode(_serializePlace(segment.destinationPlace!)),
+    'stops': segment.stops,
+    'walkingDistance': segment.walkingDistance,
+    'geometry': segment.geometry?.map(_serializeLatLng).toList(),
+    'intermediateStops': segment.intermediateStops
+        .map((place) => jsonDecode(_serializePlace(place)))
+        .toList(),
+    'fareQuote': segment.fareQuote == null
+        ? null
+        : _serializeFareQuote(segment.fareQuote!),
+    'geometryIsApproximate': segment.geometryIsApproximate,
+    'routeName': segment.routeName,
+    'startName': segment.startName,
+    'endName': segment.endName,
+    'distanceMeters': segment.distanceMeters,
+    'instructions': segment.instructions,
+    'durationAvailable': segment.durationAvailable,
+    'fareAvailable': segment.fareAvailable,
+  };
+
+  Segment? _decodeSegment(Map<String, dynamic> decoded) {
+    final transportMode = decoded['transportMode'];
+    final origin = decoded['origin'];
+    final destination = decoded['destination'];
+    final direction = decoded['direction'];
+    final estimatedMinutes = decoded['estimatedMinutes'];
+    final fare = decoded['fare'];
+    if (transportMode is! String ||
+        origin is! String ||
+        destination is! String ||
+        direction is! String ||
+        estimatedMinutes is! int ||
+        fare is! num) {
+      return null;
+    }
+    final intermediateValue = decoded['intermediateStops'];
+    final intermediateStops = <Place>[
+      if (intermediateValue is List)
+        for (final value in intermediateValue) ?_decodePlaceMap(value),
+    ];
+    final fareQuoteValue = decoded['fareQuote'];
+    final fareQuote = fareQuoteValue is Map<String, dynamic>
+        ? _decodeFareQuote(fareQuoteValue)
+        : null;
+    final geometry = _decodeLatLngList(decoded['geometry']);
+    return Segment(
+      transportMode: transportMode,
+      origin: origin,
+      destination: destination,
+      direction: direction,
+      estimatedMinutes: estimatedMinutes,
+      fare: fare.toDouble(),
+      originPlace: _decodePlaceMap(decoded['originPlace']),
+      destinationPlace: _decodePlaceMap(decoded['destinationPlace']),
+      stops: decoded['stops'] is int ? decoded['stops'] as int : null,
+      walkingDistance: decoded['walkingDistance'] is int
+          ? decoded['walkingDistance'] as int
+          : null,
+      geometry: geometry,
+      intermediateStops: intermediateStops,
+      fareQuote: fareQuote,
+      geometryIsApproximate: decoded['geometryIsApproximate'] == true,
+      routeName: decoded['routeName'] is String
+          ? decoded['routeName'] as String
+          : direction,
+      startName: decoded['startName'] is String
+          ? decoded['startName'] as String
+          : origin,
+      endName: decoded['endName'] is String
+          ? decoded['endName'] as String
+          : destination,
+      distanceMeters: decoded['distanceMeters'] is int
+          ? decoded['distanceMeters'] as int
+          : null,
+      instructions: decoded['instructions'] is String
+          ? decoded['instructions'] as String
+          : null,
+      durationAvailable: decoded['durationAvailable'] != false,
+      fareAvailable: decoded['fareAvailable'] != false,
+    );
+  }
+
+  Map<String, Object?> _serializeFareQuote(FareQuote quote) => {
+    'regular': quote.regular,
+    'student': quote.student,
+    'senior': quote.senior,
+    'pwd': quote.pwd,
+    'source': quote.source,
+    'effectiveDate': quote.effectiveDate,
+    'note': quote.note,
+  };
+
+  FareQuote? _decodeFareQuote(Map<String, dynamic> decoded) {
+    final source = decoded['source'];
+    if (source is! String) return null;
+    return FareQuote(
+      regular: decoded['regular'] is num
+          ? (decoded['regular'] as num).toDouble()
+          : null,
+      student: decoded['student'] is num
+          ? (decoded['student'] as num).toDouble()
+          : null,
+      senior: decoded['senior'] is num
+          ? (decoded['senior'] as num).toDouble()
+          : null,
+      pwd: decoded['pwd'] is num ? (decoded['pwd'] as num).toDouble() : null,
+      source: source,
+      effectiveDate: decoded['effectiveDate'] is String
+          ? decoded['effectiveDate'] as String
+          : null,
+      note: decoded['note'] is String ? decoded['note'] as String : null,
+    );
+  }
+
+  List<LatLng>? _decodeLatLngList(Object? value) {
+    if (value is! List) return null;
+    final points = <LatLng>[];
+    for (final entry in value) {
+      if (entry is! Map) return null;
+      final latitude = entry['latitude'];
+      final longitude = entry['longitude'];
+      if (latitude is! num || longitude is! num) return null;
+      points.add(LatLng(latitude.toDouble(), longitude.toDouble()));
+    }
+    return List<LatLng>.unmodifiable(points);
+  }
+
+  String _serializeRoute(DemoRoute route) => jsonEncode({
+    'id': route.id,
+    'label': route.label,
+    'title': route.title,
+    'estimatedMinutes': route.estimatedMinutes,
+    'totalFare': route.totalFare,
+    'transfers': route.transfers,
+    'walkingDistance': route.walkingDistance,
+    'isRecommended': route.isRecommended,
+    'tags': route.tags.toList(),
+    'originPlace': route.originPlace == null
+        ? null
+        : jsonDecode(_serializePlace(route.originPlace!)),
+    'destinationPlace': route.destinationPlace == null
+        ? null
+        : jsonDecode(_serializePlace(route.destinationPlace!)),
+    'geometry': route.geometry?.map(_serializeLatLng).toList(),
+    'faresByPassengerType': route.faresByPassengerType,
+    'departureTime': route.departureTime?.toIso8601String(),
+    'waitingMinutes': route.waitingMinutes,
+    'headwayEstimateAvailable': route.headwayEstimateAvailable,
+    'dataSource': route.dataSource,
+    'durationAvailable': route.durationAvailable,
+    'legs': route.legs.map(_serializeSegment).toList(),
+  });
+
+  DemoRoute? _decodeRoute(String value) {
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is! Map<String, dynamic>) return null;
+      final id = decoded['id'];
+      final label = decoded['label'];
+      final title = decoded['title'];
+      final estimatedMinutes = decoded['estimatedMinutes'];
+      final totalFare = decoded['totalFare'];
+      final transfers = decoded['transfers'];
+      final walkingDistance = decoded['walkingDistance'];
+      final isRecommended = decoded['isRecommended'];
+      if (id is! String ||
+          label is! String ||
+          title is! String ||
+          estimatedMinutes is! int ||
+          totalFare is! num ||
+          transfers is! int ||
+          walkingDistance is! int ||
+          isRecommended is! bool) {
+        return null;
+      }
+      final legsValue = decoded['legs'];
+      if (legsValue is! List) return null;
+      final legs = <Segment>[];
+      for (final legValue in legsValue) {
+        if (legValue is! Map<String, dynamic>) return null;
+        final leg = _decodeSegment(legValue);
+        if (leg == null) return null;
+        legs.add(leg);
+      }
+      final originPlace = _decodePlaceMap(decoded['originPlace']);
+      final destinationPlace = _decodePlaceMap(decoded['destinationPlace']);
+      final tagsValue = decoded['tags'];
+      final tags = tagsValue is List
+          ? tagsValue.whereType<String>().toSet()
+          : const <String>{};
+      final faresValue = decoded['faresByPassengerType'];
+      final fares = faresValue is Map
+          ? <String, double>{
+              for (final entry in faresValue.entries)
+                if (entry.key is String && entry.value is num)
+                  entry.key as String: (entry.value as num).toDouble(),
+            }
+          : null;
+      final departureValue = decoded['departureTime'];
+      final departureTime = departureValue is String
+          ? DateTime.tryParse(departureValue)
+          : null;
+      return DemoRoute(
+        id: id,
+        label: label,
+        title: title,
+        legs: legs,
+        estimatedMinutes: estimatedMinutes,
+        totalFare: totalFare.toDouble(),
+        transfers: transfers,
+        walkingDistance: walkingDistance,
+        isRecommended: isRecommended,
+        tags: tags,
+        originPlace: originPlace,
+        destinationPlace: destinationPlace,
+        geometry: _decodeLatLngList(decoded['geometry']),
+        faresByPassengerType: fares,
+        departureTime: departureTime,
+        waitingMinutes: decoded['waitingMinutes'] is int
+            ? decoded['waitingMinutes'] as int
+            : 0,
+        headwayEstimateAvailable: decoded['headwayEstimateAvailable'] == true,
+        dataSource: decoded['dataSource'] is String
+            ? decoded['dataSource'] as String
+            : null,
+        durationAvailable: decoded['durationAvailable'] != false,
+      );
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
   List<Place> _placesByIds(List<String> ids) {
     final placesById = {for (final place in mockPlaces) place.id: place};
     return [
@@ -470,6 +813,11 @@ class QuickRouteState extends ChangeNotifier {
     'accessibility': place.accessibility,
     'distanceKm': place.distanceKm,
   });
+
+  Place? _decodePlaceMap(Object? value) {
+    if (value is! Map<String, dynamic>) return null;
+    return _decodePlace(jsonEncode(value));
+  }
 
   Place? _decodePlace(String value) {
     if (!value.trimLeft().startsWith('{')) return null;
@@ -1060,7 +1408,7 @@ class QuickRouteState extends ChangeNotifier {
           estimatedMinutes: ride.estimatedMinutes ?? 0,
           fare:
               ride.fareQuote?.faresByPassenger['regular'] ??
-              fares['Regular'] ??
+              (apiRoute.rides.length == 1 ? fares['Regular'] : null) ??
               0,
           fareQuote: _fareQuoteFromApi(ride.fareQuote) ?? singleRideFareQuote,
           fareAvailable:
@@ -1536,6 +1884,13 @@ class QuickRouteState extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_navigationAlertsKey, value);
+  }
+
+  Future<void> setJourneyNotifications(bool value) async {
+    _journeyNotifications = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_journeyNotificationsKey, value);
   }
 
   Future<void> _setAccessibilityBool(
