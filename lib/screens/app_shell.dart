@@ -26,8 +26,6 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
   final ValueNotifier<LatLng> _mapCenter = ValueNotifier(MapConfig.manila);
   final GlobalKey<TransitPlannerScreenState> _plannerKey =
       GlobalKey<TransitPlannerScreenState>();
-  final GlobalKey<NavigatorState> _shellNavigatorKey =
-      GlobalKey<NavigatorState>();
 
   late final List<Widget?> _pages = [const SizedBox.shrink(), null, null, null];
 
@@ -37,7 +35,6 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
     bool focusDestination = false,
   }) {
     _pinMode.value = false;
-    _shellNavigatorKey.currentState?.popUntil((route) => route.isFirst);
     _pages[index] ??= _createPage(index);
     _selectedIndex.value = index;
     if (index == 0 && recenter) {
@@ -138,23 +135,6 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
       onChangeEndpoint: _changeEndpoint,
     );
   }
-
-  Route<void> _buildShellRoute(RouteSettings settings) =>
-      PageRouteBuilder<void>(
-        settings: settings,
-        opaque: false,
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
-        pageBuilder: (context, _, _) => SizedBox.expand(
-          child: ValueListenableBuilder<int>(
-            valueListenable: _selectedIndex,
-            builder: (context, index, _) {
-              _pages[index] ??= _createPage(index);
-              return IndexedStack(index: index, children: _stackChildren);
-            },
-          ),
-        ),
-      );
 
   Widget _buildRail({required int selectedIndex, required double width}) {
     Widget destinationItem(
@@ -280,9 +260,9 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
                             valueListenable: _selectedIndex,
                             builder: (context, index, _) => IgnorePointer(
                               ignoring: index == 0,
-                              child: Navigator(
-                                key: _shellNavigatorKey,
-                                onGenerateRoute: _buildShellRoute,
+                              child: IndexedStack(
+                                index: index,
+                                children: _stackChildren,
                               ),
                             ),
                           ),

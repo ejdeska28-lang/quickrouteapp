@@ -71,6 +71,28 @@ void main() {
     expect(find.byTooltip('Settings'), findsOneWidget);
   });
 
+  testWidgets('Search page leaves the open map area hit-testable', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const QuickRouteApp());
+    await tester.pump();
+    await tester.tap(find.text('Search'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final hitResult = tester.hitTestOnBinding(const Offset(900, 420));
+    final hitTypes = hitResult.path
+        .map((entry) => entry.target.runtimeType.toString())
+        .toSet();
+    expect(hitTypes.contains('RenderPointerListener'), isTrue);
+  });
+
   testWidgets('route camera fit keeps both selected endpoints visible', (
     tester,
   ) async {
