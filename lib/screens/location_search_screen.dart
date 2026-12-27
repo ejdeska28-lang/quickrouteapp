@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../core/app_config.dart';
 import '../core/map_config.dart';
 import '../core/responsive_layout.dart';
 import '../core/trip_state.dart';
@@ -374,7 +375,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: ListTile(
         minTileHeight: 76,
-        leading: Icon(icon, color: const Color(0xFF7A1226)),
+        leading: Icon(icon, color: const Color(AppConfig.primaryColor)),
         title: RichText(
           text: _highlightMatch(place.name, query),
           maxLines: 2,
@@ -1275,11 +1276,14 @@ class _SectionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
+    padding: const EdgeInsets.only(
+      top: AppConfig.spacing12,
+      bottom: AppConfig.spacing8,
+    ),
     child: Text(
       title.toUpperCase(),
       style: const TextStyle(
-        color: Colors.black54,
+        color: Color(AppConfig.mutedTextColor),
         fontWeight: FontWeight.w800,
         letterSpacing: 0.8,
       ),

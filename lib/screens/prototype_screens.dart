@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/responsive_layout.dart';
+import '../core/app_config.dart';
 import '../core/trip_state.dart';
 
 class RouteResultsScreen extends StatefulWidget {
@@ -843,12 +844,17 @@ class AccountScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: Card(
-                    color: const Color(0xFFF8E9EB),
+                    color: const Color(AppConfig.navActiveColor),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(
+                        AppConfig.radiusMedium,
+                      ),
+                    ),
                     child: ListTile(
                       contentPadding: const EdgeInsets.all(12),
                       leading: const CircleAvatar(
                         radius: 28,
-                        backgroundColor: Color(0xFF701C2B),
+                        backgroundColor: Color(AppConfig.primaryColor),
                         foregroundColor: Colors.white,
                         child: Text(
                           'QR',
@@ -1016,14 +1022,14 @@ class _AccountMetric extends StatelessWidget {
     constraints: const BoxConstraints(minWidth: 104),
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     decoration: BoxDecoration(
-      color: const Color(0xFFF8E9EB),
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: const Color(0xFFE9E5E5)),
+      color: const Color(AppConfig.navActiveColor),
+      borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
+      border: Border.all(color: const Color(AppConfig.borderColor)),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 18, color: const Color(0xFF701C2B)),
+        Icon(icon, size: 18, color: const Color(AppConfig.primaryColor)),
         const SizedBox(width: 8),
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1220,7 +1226,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           selected: state.passengerType == value,
                           showCheckmark: true,
                           checkmarkColor: Colors.white,
-                          selectedColor: const Color(0xFF7A1226),
+                          selectedColor: const Color(AppConfig.primaryColor),
                           labelStyle: TextStyle(
                             color: state.passengerType == value
                                 ? Colors.white
@@ -1276,7 +1282,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 max: 1000,
                 divisions: 9,
                 label: '${state.maximumWalkingDistance.round()} m',
-                activeColor: const Color(0xFF7A1226),
+                activeColor: const Color(AppConfig.primaryColor),
                 onChanged: state.setMaximumWalkingDistance,
               ),
               Row(
@@ -1289,7 +1295,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text(
                     '${state.maximumWalkingDistance.round()} m',
                     style: const TextStyle(
-                      color: Color(0xFF701C2B),
+                      color: Color(AppConfig.primaryColor),
                       fontSize: 13,
                       fontWeight: FontWeight.w900,
                     ),
@@ -1306,7 +1312,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                 tileColor: const Color(0xFFFFF9F0),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                   side: const BorderSide(color: Color(0xFFDDCBB7)),
                 ),
                 title: const Text('Simple Map'),
@@ -1393,7 +1399,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                 tileColor: const Color(0xFFFFF9F0),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                   side: const BorderSide(color: Color(0xFFDDCBB7)),
                 ),
                 title: const Text('Journey notifications'),

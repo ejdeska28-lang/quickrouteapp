@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../core/app_config.dart';
 import '../core/trip_state.dart';
 import '../data/place_repository.dart';
 import '../features/trip/trip_details_sheet.dart';
@@ -325,6 +326,15 @@ class _LocationPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        const Text(
+          'Plan a trip',
+          style: TextStyle(
+            color: Color(AppConfig.darkTextColor),
+            fontSize: 16,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        const SizedBox(height: 10),
         InlineLocationSearchField(
           key: originSearchKey,
           isOrigin: true,

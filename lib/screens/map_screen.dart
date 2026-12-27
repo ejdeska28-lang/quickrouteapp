@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as ml;
 
+import '../core/app_config.dart';
 import '../core/map_config.dart';
 import '../core/trip_state.dart';
 import '../data/mock_places.dart';
@@ -1466,7 +1467,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               right: 16,
               child: Material(
                 color: colorScheme.surface,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                 elevation: 3,
                 child: Column(
                   children: [

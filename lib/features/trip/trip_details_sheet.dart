@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../core/app_config.dart';
 import '../../core/trip_state.dart';
 import '../../data/mock_places.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
@@ -520,6 +521,8 @@ class RouteCardList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Text('Routes', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
         Semantics(
           liveRegion: true,
           label:
@@ -549,6 +552,9 @@ class RouteCardList extends StatelessWidget {
           style: SegmentedButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
             visualDensity: VisualDensity.compact,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppConfig.radiusSmall),
+            ),
           ),
         ),
         const SizedBox(height: 12),
@@ -700,9 +706,9 @@ class RouteDetailView extends StatelessWidget {
               : '${_routeDisplayTitle(route)}, ${rankings.join(', ')} route. '
                     'Travel duration and arrival time unavailable.',
           child: Card(
-            color: const Color(0xFFF8E9EB),
+            color: const Color(AppConfig.navActiveColor),
             child: Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(AppConfig.spacing16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -827,10 +833,10 @@ class _RouteOptionCard extends StatelessWidget {
         onTap: () => state.selectRoute(route),
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(AppConfig.spacing16),
           decoration: BoxDecoration(
             color: selected ? const Color(0xFFF8E9EB) : const Color(0xFFFFF9F0),
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
             border: Border.all(
               color: selected
                   ? const Color(0xFF7A1226)
@@ -895,6 +901,15 @@ class _RouteOptionCard extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
+                  if (route.durationAvailable)
+                    Text(
+                      'Arrive ${route.arrivalTimeLabel}',
+                      style: const TextStyle(
+                        color: Color(0xFF5C4C46),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   Text(
                     '${route.transfers} '
                     '${route.transfers == 1 ? 'transfer' : 'transfers'}',

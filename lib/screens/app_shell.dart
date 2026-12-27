@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../core/app_config.dart';
 import '../core/map_config.dart';
 import '../core/responsive_layout.dart';
 import '../core/trip_state.dart';
@@ -96,8 +97,7 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
 
   Widget _mapHost(int index, {required bool pinMode}) {
     final viewportWidth = MediaQuery.sizeOf(context).width;
-    final hasRail = viewportWidth >= 781;
-    final contentWidth = viewportWidth - (hasRail ? 81 : 0);
+    final contentWidth = quickRouteContentWidth(viewportWidth);
     final layout = quickRouteLayoutFor(contentWidth);
     final phone = layout == QuickRouteLayout.phone;
     final planner = index == 1;
@@ -173,8 +173,11 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
 
     return Container(
       width: width,
-      color: const Color(0xFFFAF9F6),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+      color: const Color(AppConfig.shellSurfaceColor),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppConfig.spacing8,
+        vertical: AppConfig.spacing12,
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 420;
@@ -184,8 +187,8 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
                 height: 48,
                 width: 48,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF701C2B),
-                  borderRadius: BorderRadius.circular(15),
+                  color: const Color(AppConfig.primaryColor),
+                  borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                 ),
                 alignment: Alignment.center,
                 child: const Text(
@@ -235,11 +238,11 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final hasRail = constraints.maxWidth >= 781;
-      final contentWidth = constraints.maxWidth - (hasRail ? 81 : 0);
+      final hasRail = quickRouteUsesRail(constraints.maxWidth);
+      final contentWidth = quickRouteContentWidth(constraints.maxWidth);
       final layout = quickRouteLayoutFor(contentWidth);
       final phone = layout == QuickRouteLayout.phone;
-      final railWidth = hasRail ? 80.0 : 0.0;
+      final railWidth = hasRail ? AppConfig.railWidth : 0.0;
 
       return Scaffold(
         body: SafeArea(
@@ -298,6 +301,8 @@ class _QuickRouteAppShellState extends State<QuickRouteAppShell> {
                 builder: (context, index, _) => NavigationBar(
                   selectedIndex: index,
                   onDestinationSelected: _selectPage,
+                  height: AppConfig.bottomNavigationHeight,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
                   destinations: [
                     for (final destination in _destinations)
                       NavigationDestination(
@@ -370,8 +375,8 @@ class _RailDestinationState extends State<_RailDestination> {
   @override
   Widget build(BuildContext context) {
     final foreground = widget.selected
-        ? const Color(0xFF701C2B)
-        : const Color(0xFF59565C);
+        ? const Color(AppConfig.primaryColor)
+        : const Color(AppConfig.surfaceTextColor);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Tooltip(
@@ -384,13 +389,13 @@ class _RailDestinationState extends State<_RailDestination> {
             onFocusChange: (focused) => setState(() => _hasFocus = focused),
             child: Material(
               color: widget.selected
-                  ? const Color(0xFFF8E9EB)
+                  ? const Color(AppConfig.navActiveColor)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
               child: InkWell(
                 onTap: widget.onTap,
-                borderRadius: BorderRadius.circular(18),
-                focusColor: const Color(0x33701C2B),
+                borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
+                focusColor: const Color(0x337A1226),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   constraints: BoxConstraints(
@@ -402,9 +407,12 @@ class _RailDestinationState extends State<_RailDestination> {
                     vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                     border: _hasFocus
-                        ? Border.all(color: const Color(0xFF701C2B), width: 2)
+                        ? Border.all(
+                            color: const Color(AppConfig.primaryColor),
+                            width: 2,
+                          )
                         : null,
                   ),
                   child: widget.extended

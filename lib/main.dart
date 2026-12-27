@@ -102,7 +102,7 @@ class _QuickRouteAppState extends State<QuickRouteApp> {
               elevation: 0,
               margin: EdgeInsets.zero,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                 side: const BorderSide(color: sand),
               ),
             ),
@@ -118,7 +118,7 @@ class _QuickRouteAppState extends State<QuickRouteApp> {
                   letterSpacing: 0.1,
                 ),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                 ),
               ),
             ),
@@ -130,14 +130,17 @@ class _QuickRouteAppState extends State<QuickRouteApp> {
                 ),
                 side: const BorderSide(color: sand),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
                 ),
               ),
             ),
             navigationBarTheme: NavigationBarThemeData(
-              height: 72,
+              height: AppConfig.bottomNavigationHeight,
               backgroundColor: const Color(AppConfig.ivoryColor),
               indicatorColor: const Color(AppConfig.creamColor),
+              indicatorShape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
+              ),
               labelTextStyle: WidgetStateProperty.resolveWith(
                 (states) => TextStyle(
                   color: states.contains(WidgetState.selected)
