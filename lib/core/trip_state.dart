@@ -146,6 +146,7 @@ class QuickRouteState extends ChangeNotifier {
   bool _showRouteDetails = false;
   final List<TripHistoryItem> _tripHistory = [];
   final List<DemoRoute> _savedRoutes = [];
+  final Map<String, DateTime> _savedRouteSavedAt = {};
   final List<Place> _savedPlaces = MockPlaceRepository(places: mockPlaces)
       .getSavedPlaces();
   final List<Place> _recentPlaces = MockPlaceRepository(places: mockPlaces)
@@ -195,6 +196,8 @@ class QuickRouteState extends ChangeNotifier {
   int get navigationStepIndex => _navigationStepIndex;
   List<TripHistoryItem> get tripHistory => List.unmodifiable(_tripHistory);
   List<DemoRoute> get savedRoutes => List.unmodifiable(_savedRoutes);
+  DateTime? savedAtForRoute(DemoRoute route) =>
+      _savedRouteSavedAt[_routeSignature(route)];
   List<Place> get savedPlaces => List.unmodifiable(_savedPlaces);
   List<Place> get recentPlaces => List.unmodifiable(_recentPlaces);
   int? get selectedLegIndex => _selectedLegIndex;
@@ -287,9 +290,19 @@ class QuickRouteState extends ChangeNotifier {
     }
     final savedRouteJson = prefs.getStringList(_savedRoutesKey);
     if (savedRouteJson != null) {
+      final restoredRoutes = _decodePersistedRoutes(savedRouteJson)
+          .toList(growable: false);
       _savedRoutes
         ..clear()
-        ..addAll(_decodePersistedRoutes(savedRouteJson));
+        ..addAll(restoredRoutes);
+      _savedRouteSavedAt.clear();
+      for (final value in savedRouteJson) {
+        final route = _decodeRoute(value);
+        final savedAt = _decodeSavedRouteSavedAt(value);
+        if (route != null && savedAt != null) {
+          _savedRouteSavedAt[_routeSignature(route)] = savedAt;
+        }
+      }
     }
     final tripHistoryJson = prefs.getStringList(_tripHistoryKey);
     if (tripHistoryJson != null) {
@@ -356,19 +369,67 @@ class QuickRouteState extends ChangeNotifier {
   );
 
   Future<void> toggleSavedRoute(DemoRoute route) async {
+    final routeSignature = _routeSignature(route);
     final savedIndex = _savedRoutes.indexWhere(
-      (savedRoute) => _routeSignature(savedRoute) == _routeSignature(route),
+      (savedRoute) => _routeSignature(savedRoute) == routeSignature,
     );
     if (savedIndex >= 0) {
       _savedRoutes.removeAt(savedIndex);
+      _savedRouteSavedAt.remove(routeSignature);
     } else {
       _savedRoutes.add(route);
+      _savedRouteSavedAt[routeSignature] = DateTime.now();
       if (_savedRoutes.length > _savedRouteLimit) {
+        for (final removedRoute in _savedRoutes.take(
+          _savedRoutes.length - _savedRouteLimit,
+        )) {
+          _savedRouteSavedAt.remove(_routeSignature(removedRoute));
+        }
         _savedRoutes.removeRange(0, _savedRoutes.length - _savedRouteLimit);
       }
     }
     notifyListeners();
     await _persistSavedRoutes();
+  }
+
+  bool openSavedRoute(DemoRoute route) {
+    if (route.originPlace == null ||
+        route.destinationPlace == null ||
+        route.legs.isEmpty ||
+        route.id.isEmpty) {
+      return false;
+    }
+    _originPlace = route.originPlace;
+    _destinationPlace = route.destinationPlace;
+    _resetDepartureForNewTrip();
+    _preferredApiRouteId = null;
+    _routes = [route];
+    _modeRoutes = _routes;
+    _selectedRoute = route;
+    _routeSource = 'Saved trip';
+    _selectedLegIndex = null;
+    _showRouteDetails = true;
+    _isNavigating = false;
+    _navigationStepIndex = 0;
+    notifyListeners();
+    if (_selectedRoute.id != _emptyRoute.id) _loadSelectedRouteGeometry();
+    return true;
+  }
+
+  bool planSavedRoute(DemoRoute route) {
+    if (route.originPlace == null ||
+        route.destinationPlace == null ||
+        route.legs.isEmpty ||
+        route.id.isEmpty) {
+      return false;
+    }
+    _originPlace = route.originPlace;
+    _destinationPlace = route.destinationPlace;
+    _resetDepartureForNewTrip();
+    _preferredApiRouteId = null;
+    _showRouteDetails = false;
+    _updateRoutes();
+    return true;
   }
 
   void swapLocations() {
@@ -486,7 +547,14 @@ class QuickRouteState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
       _savedRoutesKey,
-      _savedRoutes.map(_serializeRoute).toList(growable: false),
+      _savedRoutes
+          .map(
+            (route) => _serializeRoute(
+              route,
+              savedAt: _savedRouteSavedAt[_routeSignature(route)],
+            ),
+          )
+          .toList(growable: false),
     );
   }
 
@@ -541,6 +609,19 @@ class QuickRouteState extends ChangeNotifier {
       } on TypeError {
         continue;
       }
+    }
+  }
+
+  DateTime? _decodeSavedRouteSavedAt(String value) {
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is! Map<String, dynamic>) return null;
+      final savedAt = decoded['savedAt'];
+      return savedAt is String ? DateTime.tryParse(savedAt) : null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
     }
   }
 
@@ -688,10 +769,11 @@ class QuickRouteState extends ChangeNotifier {
     return List<LatLng>.unmodifiable(points);
   }
 
-  String _serializeRoute(DemoRoute route) => jsonEncode({
+  String _serializeRoute(DemoRoute route, {DateTime? savedAt}) => jsonEncode({
     'id': route.id,
     'label': route.label,
     'title': route.title,
+    'savedAt': savedAt?.toIso8601String(),
     'estimatedMinutes': route.estimatedMinutes,
     'totalFare': route.totalFare,
     'transfers': route.transfers,

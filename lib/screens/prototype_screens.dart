@@ -834,7 +834,7 @@ class AccountScreen extends StatelessWidget {
     return AnimatedBuilder(
       animation: state,
       builder: (context, _) => DefaultTabController(
-        length: 3,
+        length: 4,
         child: Scaffold(
           appBar: AppBar(title: const Text('Account')),
           body: MaxWidth(
@@ -874,6 +874,7 @@ class AccountScreen extends StatelessWidget {
                   tabs: [
                     Tab(text: 'Overview'),
                     Tab(text: 'Saved places'),
+                    Tab(text: 'Saved trips'),
                     Tab(text: 'Trip history'),
                   ],
                 ),
@@ -882,6 +883,11 @@ class AccountScreen extends StatelessWidget {
                     children: [
                       _AccountOverview(state: state),
                       _SavedPlacesTab(state: state, onPlanTrip: onPlanTrip),
+                      _SavedTripsTab(
+                        state: state,
+                        onPlanTrip: onPlanTrip,
+                        onViewTrip: onViewTrip,
+                      ),
                       _TripHistoryTab(state: state, onViewTrip: onViewTrip),
                     ],
                   ),
@@ -940,6 +946,11 @@ class _AccountOverview extends StatelessWidget {
                 icon: Icons.place_outlined,
               ),
               _AccountMetric(
+                label: 'Saved trips',
+                value: '${state.savedRoutes.length}',
+                icon: Icons.bookmark_outline,
+              ),
+              _AccountMetric(
                 label: 'Trips',
                 value: '${state.tripHistory.length}',
                 icon: Icons.route_outlined,
@@ -964,11 +975,21 @@ class _AccountOverview extends StatelessWidget {
           Card(
             margin: const EdgeInsets.only(top: 8),
             child: ListTile(
+              leading: const Icon(Icons.bookmark_added_outlined),
+              title: const Text('Saved trips'),
+              subtitle: Text('${state.savedRoutes.length} trips saved'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => DefaultTabController.of(context).animateTo(2),
+            ),
+          ),
+          Card(
+            margin: const EdgeInsets.only(top: 8),
+            child: ListTile(
               leading: const Icon(Icons.history),
               title: const Text('Trip history'),
               subtitle: Text('${state.tripHistory.length} planned trips'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => DefaultTabController.of(context).animateTo(2),
+              onTap: () => DefaultTabController.of(context).animateTo(3),
             ),
           ),
           const Card(
@@ -1130,6 +1151,210 @@ class _SavedPlacesTab extends StatelessWidget {
           ),
     ],
   );
+}
+
+class _SavedTripsTab extends StatelessWidget {
+  const _SavedTripsTab({
+    required this.state,
+    required this.onPlanTrip,
+    required this.onViewTrip,
+  });
+
+  final QuickRouteState state;
+  final VoidCallback? onPlanTrip;
+  final VoidCallback? onViewTrip;
+
+  @override
+  Widget build(BuildContext context) {
+    if (state.savedRoutes.isEmpty) {
+      return ListView(
+        padding: EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.bookmark_border),
+              title: Text('No saved trips yet'),
+              subtitle: Text('Save a trip from Trip Details to find it here.'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        for (final route in state.savedRoutes)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppConfig.radiusMedium),
+              side: const BorderSide(color: Color(AppConfig.borderColor)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    route.title.isEmpty
+                        ? _routeFallbackTitle(route)
+                        : route.title,
+                    style: const TextStyle(
+                      color: Color(AppConfig.darkTextColor),
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${route.originPlace?.name ?? 'Starting point'} → '
+                    '${route.destinationPlace?.name ?? 'Destination'}',
+                    style: const TextStyle(
+                      color: Color(AppConfig.mutedTextColor),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        '${route.totalMinutes} min',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '₱${route.fareForPassenger(state.passengerType)?.toStringAsFixed(2) ?? 'Unavailable'}',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        _routeModes(route),
+                        style: const TextStyle(
+                          color: Color(AppConfig.mutedTextColor),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _savedDateLabel(state.savedAtForRoute(route)),
+                    style: const TextStyle(
+                      color: Color(AppConfig.mutedTextColor),
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final openButton = OutlinedButton.icon(
+                        onPressed: () {
+                          if (state.openSavedRoute(route)) {
+                            onViewTrip?.call();
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'This saved trip is incomplete and cannot be opened.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.visibility_outlined),
+                        label: const Text('Open'),
+                      );
+                      final planButton = FilledButton.icon(
+                        onPressed: () {
+                          if (state.planSavedRoute(route)) {
+                            onPlanTrip?.call();
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'This saved trip is incomplete and cannot be planned again.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.route_outlined),
+                        label: const Text('Plan again'),
+                      );
+                      final removeButton = IconButton(
+                        tooltip: 'Remove saved trip',
+                        onPressed: () => state.toggleSavedRoute(route),
+                        icon: const Icon(Icons.bookmark_remove_outlined),
+                      );
+                      if (constraints.maxWidth < 320) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            openButton,
+                            const SizedBox(height: 8),
+                            planButton,
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: removeButton,
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: openButton),
+                          const SizedBox(width: 8),
+                          Expanded(child: planButton),
+                          removeButton,
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+String _routeFallbackTitle(DemoRoute route) => route.legs
+    .where((leg) => leg.transportMode != 'Walk')
+    .map((leg) => leg.transportMode)
+    .toSet()
+    .join(' + ');
+
+String _routeModes(DemoRoute route) => route.legs
+    .where((leg) => leg.transportMode != 'Walk')
+    .map((leg) => leg.transportMode)
+    .toSet()
+    .join(' · ');
+
+String _savedDateLabel(DateTime? savedAt) {
+  if (savedAt == null) return 'Saved date unavailable';
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final hour = savedAt.hour % 12 == 0 ? 12 : savedAt.hour % 12;
+  final minute = savedAt.minute.toString().padLeft(2, '0');
+  final period = savedAt.hour >= 12 ? 'PM' : 'AM';
+  return 'Saved ${months[savedAt.month - 1]} ${savedAt.day}, '
+      '${savedAt.year} · $hour:$minute $period';
 }
 
 class _TripHistoryTab extends StatelessWidget {

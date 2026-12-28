@@ -891,6 +891,112 @@ J1,jeepney
     expect(find.text('Nearest stops to Sampaloc'), findsOneWidget);
   });
 
+  testWidgets('Saved trips actions fit a narrow Account tab', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+    await tester.pump();
+    final route = state.routes.firstWhere(
+      (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
+      orElse: () => state.routes.first,
+    );
+    await state.toggleSavedRoute(route);
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(home: AccountScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Account'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Account saved trips tab displays and removes saved routes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+      clock: () => DateTime(2026, 6, 1, 6),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(
+        Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: const LatLng(14.57, 120.98),
+        ),
+      );
+    await tester.pump();
+    final route = state.routes.firstWhere(
+      (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
+      orElse: () => state.routes.first,
+    );
+    await state.toggleSavedRoute(route);
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(home: AccountScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Saved trips').last);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Remove saved trip'), findsOneWidget);
+    expect(find.text('Open'), findsOneWidget);
+    expect(find.text('Plan again'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Remove saved trip'));
+    await tester.pumpAndSettle();
+    expect(find.text('No saved trips yet'), findsOneWidget);
+  });
+
   testWidgets('settings remove nonfunctional controls and clarify prototypes', (
     tester,
   ) async {
