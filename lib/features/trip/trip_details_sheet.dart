@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../core/app_config.dart';
+import '../../core/map_config.dart';
 import '../../core/trip_state.dart';
 import '../../data/mock_places.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
@@ -253,6 +254,14 @@ class _TripDetailsSheetState extends State<TripDetailsSheet> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       _routeSourceStatus(state),
+      if (!widget.docked && MediaQuery.sizeOf(context).width < 1200)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            MapConfig.attribution,
+            style: const TextStyle(color: Color(0xFF77747A), fontSize: 11),
+          ),
+        ),
       if (state.isRouteGeometryLoading)
         const Padding(
           padding: EdgeInsets.only(bottom: 8),
@@ -578,7 +587,8 @@ class RouteCardList extends StatelessWidget {
 
 List<String> _rankingLabels(Set<String> rankings) => [
   for (final label in const ['Optimal', 'Fastest', 'Cheapest'])
-    if (rankings.contains(label)) label,
+    if (rankings.contains(label))
+      label == 'Cheapest' ? 'Cheapest transit' : label,
 ];
 
 class _RouteModeBar extends StatelessWidget {

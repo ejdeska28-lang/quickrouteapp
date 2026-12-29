@@ -119,7 +119,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
       onMapReady: _onMapReady,
       onPositionChanged: (camera, _) =>
           widget.onCameraChanged?.call(camera.center),
-      onTap: (_, point) => _showPointActions(point),
+      onTap: (_, point) => _handleMapClick(point),
       onLongPress: (_, point) => _showPointActions(point),
     );
   }
@@ -140,23 +140,16 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   }
 
   Place _placeAtPoint(LatLng point) {
-    Place? nearest;
-    var nearestMeters = double.infinity;
-    for (final place in mockPlaces) {
-      final meters = const Distance().as(
-        LengthUnit.Meter,
-        point,
-        place.location,
-      );
-      if (meters < nearestMeters) {
-        nearest = place;
-        nearestMeters = meters;
-      }
-    }
-    if (nearest != null && nearestMeters <= 150) return nearest;
+    final nearest = nearestMockPlace(point);
+    final nearestMeters = const Distance().as(
+      LengthUnit.Meter,
+      point,
+      nearest.location,
+    );
+    if (nearestMeters <= pinnedPlaceExactMatchMeters) return nearest;
     return Place(
       id: 'pin-${point.latitude.toStringAsFixed(5)}-${point.longitude.toStringAsFixed(5)}',
-      name: 'Pinned location',
+      name: pinnedPlaceName(point),
       area: 'Manila',
       type: PlaceType.area,
       location: point,
@@ -258,6 +251,11 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     }
   }
 
+  void _handleMapClick(LatLng point) {
+    if (!mounted || widget.pinMode) return;
+    _selectAlternativeRouteAt(point);
+  }
+
   Future<void> _showEndpointActions(bool isOrigin) async {
     final state = _tripState;
     final currentPlace = isOrigin ? state.originPlace : state.destinationPlace;
@@ -303,7 +301,8 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     for (final route in _tripState.routes) {
       if (route.id == _tripState.selectedRoute.id ||
           route.geometry == null ||
-          route.geometry!.length < 2) {
+          route.geometry!.length < 2 ||
+          route.legs.any((leg) => leg.geometryIsApproximate)) {
         continue;
       }
       polylines.add(
@@ -318,7 +317,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     for (var index = 0; index < _routeLegs.length; index++) {
       final leg = _routeLegs[index];
       final points = leg.geometry;
-      if (points == null || points.length < 2) continue;
+      if (points == null || points.length < 2 || leg.geometryIsApproximate) {
+        continue;
+      }
       final isSelected = selectedLegIndex == null || selectedLegIndex == index;
       final routePattern = isSelected || !_tripState.colourBlindSafeRoutes
           ? const StrokePattern.solid()
@@ -419,7 +420,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     return [
       for (var index = 0; index < _routeLegs.length; index++)
         if (_routeLegs[index].transportMode != 'Walk' &&
-            _routeLegs[index].geometry != null) ...[
+            !_routeLegs[index].geometryIsApproximate &&
+            _routeLegs[index].geometry != null &&
+            _routeLegs[index].geometry!.length > 1) ...[
           mapLine(
             points: _routeLegs[index].geometry!,
             color: '#FFFFFF',
@@ -441,18 +444,16 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                 : 0.3,
           ),
         ],
-      if (_routeLegs.every((leg) => leg.geometry == null)) ...[
-        if (_tripState.hasActiveTrip) ...[
-          mapLine(points: _routePoints, color: '#FFFFFF', width: 10),
-          mapLine(points: _routePoints, color: '#7A1226', width: 6),
-        ],
-      ],
     ];
   }
 
   List<List<LatLng>> get _cartoWalkingLines => [
     for (final leg in _routeLegs)
-      if (leg.transportMode == 'Walk' && leg.geometry != null) leg.geometry!,
+      if (leg.transportMode == 'Walk' &&
+          !leg.geometryIsApproximate &&
+          leg.geometry != null &&
+          leg.geometry!.length > 1)
+        leg.geometry!,
   ];
 
   List<List<LatLng>> get _cartoHighlightedWalkingLines {
@@ -463,7 +464,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
       return const [];
     }
     final leg = _routeLegs[selectedLegIndex];
-    return leg.transportMode == 'Walk' && leg.geometry != null
+    return leg.transportMode == 'Walk' &&
+            !leg.geometryIsApproximate &&
+            leg.geometry != null
         ? [leg.geometry!]
         : const [];
   }
@@ -1012,7 +1015,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     walkingLines: _cartoWalkingLines,
     highlightedWalkingLines: _cartoHighlightedWalkingLines,
     onMapReady: _onMapReady,
-    onMapClick: _showPointActions,
+    onMapClick: _handleMapClick,
     onMapLongPress: _showPointActions,
     onMarkerTap: widget.pinMode
         ? null
@@ -1262,6 +1265,23 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
             _buildCartoMap(styleUrl)
           else
             _buildRasterMap(context),
+          Positioned(
+            left: 8,
+            bottom: 8,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text(
+                  MapConfig.attribution,
+                  style: TextStyle(fontSize: 10),
+                ),
+              ),
+            ),
+          ),
           if (widget.showHomeContent)
             Positioned(
               top: 16,
@@ -1444,23 +1464,6 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               },
             ),
           ],
-          Positioned(
-            left: 8,
-            bottom: 8,
-            child: IgnorePointer(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  MapConfig.attribution,
-                  style: TextStyle(fontSize: 10),
-                ),
-              ),
-            ),
-          ),
           if (widget.showMapControls) ...[
             Positioned(
               top: 76,

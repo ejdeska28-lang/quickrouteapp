@@ -268,7 +268,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           selectedLegIndex! >= 0 &&
           selectedLegIndex! < legs!.length &&
           legs![selectedLegIndex!].transportMode == 'Walk' &&
-          legs![selectedLegIndex!].geometry != null)
+          !legs![selectedLegIndex!].geometryIsApproximate &&
+          legs![selectedLegIndex!].geometry != null &&
+          legs![selectedLegIndex!].geometry!.length > 1)
         legs![selectedLegIndex!].geometry!,
     ];
     final size = MediaQuery.sizeOf(context);
@@ -304,7 +306,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             lines: [
               for (final route in otherRoutes)
                 for (final segment in route.segments)
-                  if (segment.path.length > 1)
+                  if (segment.path.length > 1 && !segment.geometryIsApproximate)
                     for (final dash in _patternPaths(
                       segment.path,
                       _unselectedPatternMode(segment.transportMode),
@@ -317,7 +319,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                       ),
               if (ridingLegs != null)
                 for (final entry in ridingLegs)
-                  if (entry.value.geometry != null) ...[
+                  if (entry.value.geometry != null &&
+                      entry.value.geometry!.length > 1 &&
+                      !entry.value.geometryIsApproximate) ...[
                     for (final pathPart in _patternPaths(
                       entry.value.geometry!,
                       entry.value.transportMode,
@@ -343,14 +347,13 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                             : 0.45,
                       ),
                     ],
-                  ] else if (origin != null && destination != null) ...[
-                    mapLine(points: path, color: '#FFFFFF', width: 9),
-                    mapLine(points: path, color: '#7A1226', width: 5),
                   ],
               if (legs != null)
                 for (final entry in legs!.asMap().entries)
                   if (entry.value.transportMode == 'Walk' &&
-                      entry.value.geometry != null)
+                      entry.value.geometry != null &&
+                      entry.value.geometry!.length > 1 &&
+                      !entry.value.geometryIsApproximate)
                     for (final pathPart in _patternPaths(
                       entry.value.geometry!,
                       'Walk',
@@ -456,7 +459,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             polylines: [
               for (final route in otherRoutes)
                 for (final segment in route.segments)
-                  if (segment.path.length > 1)
+                  if (segment.path.length > 1 && !segment.geometryIsApproximate)
                     Polyline(
                       points: segment.path,
                       strokeWidth: 3,
@@ -470,7 +473,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           PolylineLayer(
             polylines: [
               for (final entry in ridingLegs)
-                if (entry.value.geometry != null) ...[
+                if (entry.value.geometry != null &&
+                    entry.value.geometry!.length > 1 &&
+                    !entry.value.geometryIsApproximate) ...[
                   Polyline(
                     points: entry.value.geometry!,
                     strokeWidth: 9,
@@ -514,7 +519,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           PolylineLayer(
             polylines: [
               for (final entry in walkingLegs)
-                if (entry.value.geometry != null) ...[
+                if (entry.value.geometry != null &&
+                    entry.value.geometry!.length > 1 &&
+                    !entry.value.geometryIsApproximate) ...[
                   Polyline(
                     points: entry.value.geometry!,
                     strokeWidth: 8,

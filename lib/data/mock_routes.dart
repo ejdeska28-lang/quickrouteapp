@@ -108,6 +108,7 @@ class Segment {
     int? walkingDistance,
     int? distanceMeters,
     bool? geometryIsApproximate,
+    bool? durationAvailable,
   }) => Segment(
     transportMode: transportMode,
     origin: origin,
@@ -128,7 +129,7 @@ class Segment {
     instructions: _instructions,
     fareQuote: fareQuote,
     geometryIsApproximate: geometryIsApproximate ?? this.geometryIsApproximate,
-    durationAvailable: durationAvailable,
+    durationAvailable: durationAvailable ?? this.durationAvailable,
     fareAvailable: fareAvailable,
   );
 }

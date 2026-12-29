@@ -19,6 +19,41 @@ import 'support/fixture_gtfs_planner.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('keeps the available 8 PM LRT-1 trip in route suggestions', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      clock: () => DateTime(2026, 12, 29, 20),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+
+    state
+      ..setOriginPlace(_place('abad-santos', 14.6306, 120.982))
+      ..setDestinationPlace(_place('eac', 14.5824, 120.9863));
+
+    expect(
+      state.routes.any(
+        (route) => route.legs.any((leg) => leg.transportMode == 'LRT-1'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('the legacy LRT preference includes both Manila LRT lines', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+
+    await state.setPreferredTransport('LRT');
+
+    expect(state.preferredTransportModes, {'LRT-1', 'LRT-2'});
+  });
+
   testWidgets(
     'uses API when local GTFS cannot load and shows unavailable estimates',
     (tester) async {

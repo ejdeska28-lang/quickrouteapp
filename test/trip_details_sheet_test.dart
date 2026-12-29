@@ -3,6 +3,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:quickroute/core/map_config.dart';
 import 'package:quickroute/core/trip_state.dart';
 import 'package:quickroute/data/mock_places.dart';
 import 'package:quickroute/data/local_gtfs_planner.dart';
@@ -20,6 +21,62 @@ import 'support/fake_route_geometry_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('map attribution stays clear of the phone save-trip control', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    await state.setMaximumWalkingDistance(2000);
+    state
+      ..setOriginPlace(
+        const Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        const Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: LatLng(14.57, 120.98),
+        ),
+      );
+    state.selectRoute(state.routes.first);
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(home: Scaffold(body: TripDetailsSheet())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final attribution = find.text(MapConfig.attribution);
+    final saveButton = find.text('Save trip');
+    expect(attribution, findsOneWidget);
+    expect(saveButton, findsOneWidget);
+    expect(
+      tester.getRect(attribution).bottom,
+      lessThanOrEqualTo(tester.getRect(saveButton).top),
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   test('mock place search ranks and filters local places', () async {
     final repository = MockPlaceRepository(places: mockPlaces);
@@ -351,7 +408,10 @@ J1,jeepney
       expect(geometryService.profiles, contains(OsrmProfile.walking));
       expect(geometryService.profiles, isNot(contains(OsrmProfile.driving)));
       expect(state.isRouteGeometryLoading, isFalse);
-      expect(state.routeGeometryNotice, isNull);
+      expect(
+        state.routeGeometryNotice,
+        contains('Transit geometry is unavailable'),
+      );
       expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
       expect(
         state.selectedRoute.geometry?.last,
@@ -359,6 +419,15 @@ J1,jeepney
       );
       final selectedRide = state.selectedRoute.legs.singleWhere(
         (leg) => leg.transportMode != 'Walk',
+      );
+      expect(selectedRide.geometryIsApproximate, isTrue);
+      expect(
+        state.selectedRoute.legs
+            .where((leg) => leg.transportMode == 'Walk')
+            .every(
+              (leg) => !leg.geometryIsApproximate && leg.durationAvailable,
+            ),
+        isTrue,
       );
       expect(
         selectedRide.path,
@@ -420,7 +489,7 @@ J1,jeepney
     await tester.tap(find.byType(TextField).first);
     await tester.enterText(find.byType(TextField).first, 'Bambang');
     await tester.pump(const Duration(milliseconds: 250));
-    await tester.pumpAndSettle();
+    await tester.pump();
     final bambang = find.byWidgetPredicate(
       (widget) =>
           widget is RichText && widget.text.toPlainText() == 'Bambang Station',
@@ -481,7 +550,7 @@ J1,jeepney
                 child: Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (_) => mapPointerEvents++,
-                  child: const ColoredBox(color: Colors.white),
+                  child: const QuickRouteMapScreen(showNavigationChrome: false),
                 ),
               ),
               TransitPlannerScreen(
@@ -497,23 +566,26 @@ J1,jeepney
     await tester.tap(find.byType(TextField).first);
     await tester.enterText(find.byType(TextField).first, 'Bambang');
     await tester.pump(const Duration(milliseconds: 250));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
     await tester.tapAt(const Offset(500, 200));
     expect(mapPointerEvents, 1);
     await tester.tap(find.byType(TextField).first);
     await tester.enterText(find.byType(TextField).first, 'Bambang');
     await tester.pump(const Duration(milliseconds: 250));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
     final suggestion = find.byWidgetPredicate(
       (widget) =>
           widget is RichText && widget.text.toPlainText() == 'Bambang Station',
     );
     await tester.tap(suggestion);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
 
     expect(state.originPlace?.id, 'bambang');
+    expect(find.text('Directions from here'), findsNothing);
+    expect(find.text('Directions to here'), findsNothing);
   });
 
   testWidgets('dragging the map in Pin on map changes its camera centre', (
@@ -593,7 +665,7 @@ J1,jeepney
     await tester.pump();
     await tester.pump();
     expect(pinMode.value, isFalse);
-    expect(state.originPlace?.name, 'Pinned location');
+    expect(state.originPlace?.name, startsWith('Near '));
     semantics.dispose();
   });
 

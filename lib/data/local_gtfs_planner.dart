@@ -44,7 +44,7 @@ class LocalGtfsPlanner {
   final TransitFareRules _fareRules;
   final Map<String, List<_RoutePattern>> _patternsByStop;
   final Map<
-    (double, double, double),
+    (double, double, double, String),
     List<({_GtfsStop stop, int distanceMeters})>
   >
   _nearbyStopCache = {};
@@ -307,22 +307,23 @@ class LocalGtfsPlanner {
     required double maximumWalkingDistance,
     required DateTime departureTime,
     required Set<String> allowedModes,
-    int maximumRoutes = 10,
   }) {
-    if (!maximumWalkingDistance.isFinite ||
-        maximumWalkingDistance < 0 ||
-        maximumRoutes <= 0) {
+    if (!maximumWalkingDistance.isFinite || maximumWalkingDistance < 0) {
       return const [];
     }
-    final starts = _nearbyStops(origin.location, maximumWalkingDistance);
-    final ends = _nearbyStops(destination.location, maximumWalkingDistance);
+    final starts = _nearbyStops(
+      origin.location,
+      maximumWalkingDistance,
+      allowedModes,
+    );
+    final ends = _nearbyStops(
+      destination.location,
+      maximumWalkingDistance,
+      allowedModes,
+    );
     if (starts.isEmpty || ends.isEmpty) return const [];
 
-    final candidates = <_Itinerary>[];
-    final seen = <String>{};
-    final maximumDirectCandidates = maximumRoutes * 5;
-    final maximumCandidates = maximumRoutes * 15;
-    final maximumTransferSearchChecks = maximumCandidates * 20;
+    final candidatesBySignature = <String, _Itinerary>{};
 
     void addCandidate(
       _GtfsStop start,
@@ -334,26 +335,29 @@ class LocalGtfsPlanner {
       if (rides.isEmpty || accessWalk + egressWalk > maximumWalkingDistance) {
         return;
       }
-      final key = [
-        start.id,
-        for (final ride in rides)
-          '${ride.pattern.route.id}:${ride.boardingIndex}-${ride.alightingIndex}',
-        end.id,
-      ].join('|');
-      if (seen.add(key)) {
-        candidates.add(
-          _Itinerary(
-            originStop: start,
-            destinationStop: end,
-            accessWalkMeters: accessWalk,
-            egressWalkMeters: egressWalk,
-            rides: List.unmodifiable(rides),
-          ),
-        );
+      final signature = rides
+          .map(
+            (ride) =>
+                '${ride.pattern.route.id}:'
+                '${ride.pattern.stopIds[ride.boardingIndex]}>'
+                '${ride.pattern.stopIds[ride.alightingIndex]}',
+          )
+          .join('|');
+      final candidate = _Itinerary(
+        originStop: start,
+        destinationStop: end,
+        accessWalkMeters: accessWalk,
+        egressWalkMeters: egressWalk,
+        rides: List.unmodifiable(rides),
+      );
+      final previous = candidatesBySignature[signature];
+      if (previous == null ||
+          candidate.accessWalkMeters + candidate.egressWalkMeters <
+              previous.accessWalkMeters + previous.egressWalkMeters) {
+        candidatesBySignature[signature] = candidate;
       }
     }
 
-    directSearch:
     for (final startEntry in starts) {
       for (final endEntry in ends) {
         if (startEntry.stop.id == endEntry.stop.id) continue;
@@ -374,89 +378,70 @@ class LocalGtfsPlanner {
                 endEntry.distanceMeters,
                 [_RideSlice(pattern, startIndex, endIndex)],
               );
-              if (candidates.length >= maximumDirectCandidates) {
-                break directSearch;
-              }
             }
           }
         }
       }
     }
 
-    if (candidates.length < maximumCandidates) {
-      var transferSearchChecks = 0;
-      transferSearch:
-      for (final startEntry in starts) {
-        for (final firstPattern
-            in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
-          if (!allowedModes.contains(firstPattern.route.mode) ||
-              !firstPattern.isActiveOn(departureTime)) {
-            continue;
-          }
-          for (final startIndex in firstPattern.indicesOf(startEntry.stop.id)) {
-            if (!firstPattern.hasServiceAt(departureTime, startIndex)) continue;
-            for (
-              var transferIndex = startIndex + 1;
-              transferIndex < firstPattern.stopIds.length;
-              transferIndex++
-            ) {
-              final transferId = firstPattern.stopIds[transferIndex];
-              final firstDuration = firstPattern.durationMinutes(
-                startIndex,
-                transferIndex,
-                departureTime,
-              );
-              final firstWait = firstPattern.waitingMinutesAt(
-                departureTime,
-                startIndex,
-              );
-              final transferTime = departureTime.add(
-                Duration(minutes: (firstDuration ?? 0) + (firstWait ?? 0)),
-              );
-              for (final secondPattern
-                  in _patternsByStop[transferId] ?? const <_RoutePattern>[]) {
-                transferSearchChecks++;
-                if (transferSearchChecks > maximumTransferSearchChecks) {
-                  break transferSearch;
-                }
-                if (!allowedModes.contains(secondPattern.route.mode) ||
-                    secondPattern.route.id == firstPattern.route.id ||
-                    !secondPattern.isActiveOn(transferTime)) {
-                  continue;
-                }
-                for (final endEntry in ends) {
-                  if (endEntry.stop.id == transferId) continue;
-                  for (final secondStart in secondPattern.indicesOf(
-                    transferId,
+    for (final startEntry in starts) {
+      for (final firstPattern
+          in _patternsByStop[startEntry.stop.id] ?? const <_RoutePattern>[]) {
+        if (!allowedModes.contains(firstPattern.route.mode) ||
+            !firstPattern.isActiveOn(departureTime)) {
+          continue;
+        }
+        for (final startIndex in firstPattern.indicesOf(startEntry.stop.id)) {
+          if (!firstPattern.hasServiceAt(departureTime, startIndex)) continue;
+          for (
+            var transferIndex = startIndex + 1;
+            transferIndex < firstPattern.stopIds.length;
+            transferIndex++
+          ) {
+            final transferId = firstPattern.stopIds[transferIndex];
+            final firstDuration = firstPattern.durationMinutes(
+              startIndex,
+              transferIndex,
+              departureTime,
+            );
+            final firstWait = firstPattern.waitingMinutesAt(
+              departureTime,
+              startIndex,
+            );
+            final transferTime = departureTime.add(
+              Duration(minutes: (firstDuration ?? 0) + (firstWait ?? 0)),
+            );
+            for (final secondPattern
+                in _patternsByStop[transferId] ?? const <_RoutePattern>[]) {
+              if (!allowedModes.contains(secondPattern.route.mode) ||
+                  secondPattern.route.id == firstPattern.route.id ||
+                  !secondPattern.isActiveOn(transferTime)) {
+                continue;
+              }
+              for (final endEntry in ends) {
+                if (endEntry.stop.id == transferId) continue;
+                for (final secondStart in secondPattern.indicesOf(transferId)) {
+                  if (!secondPattern.hasServiceAt(transferTime, secondStart)) {
+                    continue;
+                  }
+                  for (final destinationIndex in secondPattern.indicesOf(
+                    endEntry.stop.id,
                   )) {
-                    if (!secondPattern.hasServiceAt(
-                      transferTime,
-                      secondStart,
-                    )) {
-                      continue;
-                    }
-                    for (final destinationIndex in secondPattern.indicesOf(
-                      endEntry.stop.id,
-                    )) {
-                      if (destinationIndex <= secondStart) continue;
-                      addCandidate(
-                        startEntry.stop,
-                        endEntry.stop,
-                        startEntry.distanceMeters,
-                        endEntry.distanceMeters,
-                        [
-                          _RideSlice(firstPattern, startIndex, transferIndex),
-                          _RideSlice(
-                            secondPattern,
-                            secondStart,
-                            destinationIndex,
-                          ),
-                        ],
-                      );
-                      if (candidates.length >= maximumCandidates) {
-                        break transferSearch;
-                      }
-                    }
+                    if (destinationIndex <= secondStart) continue;
+                    addCandidate(
+                      startEntry.stop,
+                      endEntry.stop,
+                      startEntry.distanceMeters,
+                      endEntry.distanceMeters,
+                      [
+                        _RideSlice(firstPattern, startIndex, transferIndex),
+                        _RideSlice(
+                          secondPattern,
+                          secondStart,
+                          destinationIndex,
+                        ),
+                      ],
+                    );
                   }
                 }
               }
@@ -467,7 +452,7 @@ class LocalGtfsPlanner {
     }
 
     final routes = <RouteOption>[];
-    for (final itinerary in candidates) {
+    for (final itinerary in candidatesBySignature.values) {
       final route = _buildRoute(
         itinerary,
         origin: origin,
@@ -484,7 +469,7 @@ class LocalGtfsPlanner {
       final fareOrder = a.totalFare.compareTo(b.totalFare);
       return fareOrder != 0 ? fareOrder : a.id.compareTo(b.id);
     });
-    return List.unmodifiable(routes.take(maximumRoutes));
+    return List.unmodifiable(routes);
   }
 
   RouteOption? _buildRoute(
@@ -648,8 +633,15 @@ class LocalGtfsPlanner {
   List<({_GtfsStop stop, int distanceMeters})> _nearbyStops(
     LatLng point,
     double maximumDistance,
+    Set<String> allowedModes,
   ) {
-    final cacheKey = (point.latitude, point.longitude, maximumDistance);
+    final modeKey = (allowedModes.toList()..sort()).join('|');
+    final cacheKey = (
+      point.latitude,
+      point.longitude,
+      maximumDistance,
+      modeKey,
+    );
     final cached = _nearbyStopCache[cacheKey];
     if (cached != null) return cached;
 
@@ -672,15 +664,26 @@ class LocalGtfsPlanner {
       }
     }
     candidates.sort((a, b) => a.distanceMeters.compareTo(b.distanceMeters));
-    final nearestStops =
-        List<({_GtfsStop stop, int distanceMeters})>.unmodifiable(
-          candidates.take(5),
-        );
+    final selectedStops = <String, ({_GtfsStop stop, int distanceMeters})>{
+      for (final candidate in candidates.take(5)) candidate.stop.id: candidate,
+      for (final candidate in candidates)
+        if ((_patternsByStop[candidate.stop.id] ?? const <_RoutePattern>[]).any(
+          (pattern) =>
+              allowedModes.contains(pattern.route.mode) &&
+              (pattern.route.mode.startsWith('LRT-') ||
+                  pattern.route.mode.startsWith('MRT-')),
+        ))
+          candidate.stop.id: candidate,
+    };
+    final nearestStops = selectedStops.values.toList()
+      ..sort((a, b) => a.distanceMeters.compareTo(b.distanceMeters));
+    final immutableStops =
+        List<({_GtfsStop stop, int distanceMeters})>.unmodifiable(nearestStops);
     if (_nearbyStopCache.length >= 64) {
       _nearbyStopCache.remove(_nearbyStopCache.keys.first);
     }
-    _nearbyStopCache[cacheKey] = nearestStops;
-    return nearestStops;
+    _nearbyStopCache[cacheKey] = immutableStops;
+    return immutableStops;
   }
 
   Segment _walkingSegment(Place from, Place to, int distanceMeters) => Segment(
@@ -694,6 +697,7 @@ class LocalGtfsPlanner {
     originPlace: from,
     destinationPlace: to,
     geometry: [from.location, to.location],
+    geometryIsApproximate: true,
     distanceMeters: distanceMeters,
   );
 

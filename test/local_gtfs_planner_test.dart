@@ -70,6 +70,7 @@ B1,bus
       const LatLng(14.57, 120.98),
       const LatLng(14.58, 120.98),
     ]);
+    expect(directRide.geometryIsApproximate, isTrue);
     expect(directRide.intermediateStops.single.name, 'Mid, Market');
     expect(directRide.routeName, 'J1 · Jeepney, north loop');
     expect(directRoute.departureTime, leaveTime);
@@ -250,6 +251,73 @@ R1,jeepney
     expect(route.fareForPassenger('Regular'), route.totalFare);
     expect(route.fareForPassenger('Student'), isNotNull);
     expect(route.departureTime, DateTime(2026, 6, 1, 8));
+  });
+
+  test('bundled GTFS considers Abad Santos to EAC at 8 PM', () async {
+    final planner = await LocalGtfsPlanner.loadFromAssets();
+    final routes = planner.plan(
+      origin: _place('abad-santos', 'Abad Santos LRT', 14.6306, 120.982),
+      destination: _place('eac', 'EAC Manila', 14.5824, 120.9863),
+      maximumWalkingDistance: 600,
+      departureTime: DateTime(2026, 12, 29, 20),
+      allowedModes: const {'LRT-1', 'LRT-2', 'Jeepney', 'City bus (PUB)'},
+    );
+
+    expect(
+      routes.any(
+        (route) =>
+            route.legs.any((leg) => leg.transportMode == 'LRT-1') &&
+            route.legs.any(
+              (leg) =>
+                  leg.originPlace?.name == 'Abad Santos LRT' &&
+                  leg.destinationPlace?.name == 'UN Ave LRT',
+            ),
+      ),
+      isTrue,
+    );
+    final railRide = routes
+        .expand((route) => route.legs)
+        .firstWhere((leg) => leg.transportMode == 'LRT-1');
+    expect(railRide.geometryIsApproximate, isFalse);
+    expect(
+      routes
+          .expand((route) => route.legs)
+          .where((leg) => leg.transportMode == 'Walk')
+          .every((leg) => leg.geometryIsApproximate),
+      isTrue,
+    );
+  });
+
+  test('bundled LRT-2 respects its evening frequency window', () async {
+    final planner = await LocalGtfsPlanner.loadFromAssets();
+    final origin = _place('recto', 'Recto LRT', 14.6035078518, 120.9834301472);
+    final destination = _place(
+      'legarda',
+      'Legarda LRT',
+      14.600777309,
+      120.9924852848,
+    );
+
+    final evening = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 12, 29, 20),
+      allowedModes: const {'LRT-2'},
+    );
+    final afterService = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 12, 29, 23),
+      allowedModes: const {'LRT-2'},
+    );
+
+    expect(
+      evening.any((route) => route.legs.first.transportMode == 'LRT-2'),
+      isTrue,
+    );
+    expect(afterService, isEmpty);
   });
 
   test(

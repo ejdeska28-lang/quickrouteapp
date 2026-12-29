@@ -195,12 +195,6 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
 
   Widget _buildPhoneLayout(QuickRouteState state) => Stack(
     children: [
-      Positioned(
-        top: 12,
-        left: 12,
-        right: 12,
-        child: _buildLocationPanel(state, compact: true),
-      ),
       if (state.hasPlannedTrip && _showTripDetails)
         Positioned.fill(
           child: Align(
@@ -230,6 +224,23 @@ class TransitPlannerScreenState extends State<TransitPlannerScreen> {
             label: const Text('Trip details'),
           ),
         ),
+      Positioned.fill(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: _buildLocationPanel(state, compact: true),
+              ),
+            ),
+          ),
+        ),
+      ),
     ],
   );
 

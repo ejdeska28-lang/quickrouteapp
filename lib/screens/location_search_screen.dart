@@ -356,6 +356,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
   }
 
   Widget _suggestionTile(Place place, String query) {
+    final displayName = displayPlaceName(place);
     final icon = switch (place.type) {
       PlaceType.station => Icons.train,
       PlaceType.stop => Icons.directions_bus,
@@ -377,7 +378,7 @@ class _LocationSearchScreenState extends State<LocationSearchScreen> {
         minTileHeight: 76,
         leading: Icon(icon, color: const Color(AppConfig.primaryColor)),
         title: RichText(
-          text: _highlightMatch(place.name, query),
+          text: _highlightMatch(displayName, query),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
@@ -479,12 +480,14 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
   Completer<Place?>? _pinCompleter;
 
   String get _query => _controller.text.trim();
+  String get _currentPlaceDisplayName =>
+      widget.currentPlace == null ? '' : displayPlaceName(widget.currentPlace!);
 
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? defaultPlaceRepository;
-    _controller.text = widget.currentPlace?.name ?? '';
+    _controller.text = _currentPlaceDisplayName;
     _controller.addListener(_scheduleSearch);
     _focusNode.addListener(_handleFocusChange);
   }
@@ -493,7 +496,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
   void didUpdateWidget(covariant InlineLocationSearchField oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_focusNode.hasFocus && oldWidget.currentPlace != widget.currentPlace) {
-      _controller.text = widget.currentPlace?.name ?? '';
+      _controller.text = _currentPlaceDisplayName;
     }
   }
 
@@ -511,7 +514,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
   void _openSearch() {
     if (!_expanded) {
       setState(() => _expanded = true);
-      if (_controller.text == widget.currentPlace?.name) {
+      if (_controller.text == _currentPlaceDisplayName) {
         _controller.clear();
       }
     }
@@ -526,7 +529,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
       _expanded = false;
       _selectedArea = null;
     });
-    final selectedName = widget.currentPlace?.name ?? '';
+    final selectedName = _currentPlaceDisplayName;
     if (_controller.text != selectedName) {
       _controller
         ..removeListener(_scheduleSearch)
@@ -792,7 +795,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
     widget.onSelected(place);
     _controller
       ..removeListener(_scheduleSearch)
-      ..text = place.name
+      ..text = displayPlaceName(place)
       ..addListener(_scheduleSearch);
     setState(() {
       _expanded = false;
@@ -1086,7 +1089,8 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
                           child: Semantics(
                             button: true,
                             selected: selected,
-                            label: '${place.name}, ${_typeLabel(place.type)}',
+                            label:
+                                '${displayPlaceName(place)}, ${_typeLabel(place.type)}',
                             child: InkWell(
                               onHover: (hovering) {
                                 if (!hovering) return;
@@ -1118,7 +1122,7 @@ class InlineLocationSearchFieldState extends State<InlineLocationSearchField> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             text: _highlightMatch(
-                                              place.name,
+                                              displayPlaceName(place),
                                               query,
                                             ),
                                           ),
@@ -1401,21 +1405,10 @@ class PlaceMapPinScreenState extends State<PlaceMapPinScreen> {
     setState(() => _point = point);
   }
 
-  Place get _nearestPlace => mockPlaces.reduce(
-    (first, second) =>
-        const Distance().as(LengthUnit.Meter, _point, first.location) <
-            const Distance().as(LengthUnit.Meter, _point, second.location)
-        ? first
-        : second,
-  );
+  Place get _nearestPlace => nearestMockPlace(_point);
 
   String get _nearbyPlaceName {
-    final distance = const Distance().as(
-      LengthUnit.Meter,
-      _point,
-      _nearestPlace.location,
-    );
-    return distance <= 150 ? _nearestPlace.name : 'Pinned location';
+    return pinnedPlaceName(_point);
   }
 
   void _zoomBy(double amount) {

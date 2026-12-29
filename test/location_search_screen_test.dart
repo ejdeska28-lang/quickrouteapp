@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:quickroute/core/trip_state.dart';
+import 'package:quickroute/data/mock_places.dart';
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
+import 'package:quickroute/screens/transit_planner_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fixture_gtfs_planner.dart';
 import 'support/fake_route_geometry_service.dart';
 
 void main() {
@@ -80,6 +83,156 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     state.dispose();
+  });
+
+  test('uses nearby names for current and legacy pinned places', () {
+    final eac = mockPlaces.firstWhere((place) => place.id == 'eac');
+    final nearbyPoint = LatLng(
+      eac.location.latitude,
+      eac.location.longitude + 0.003,
+    );
+    final nearbyName = pinnedPlaceName(nearbyPoint);
+    final legacyPin = Place(
+      id: 'legacy-pin',
+      name: 'Pinned location',
+      area: 'Manila',
+      type: PlaceType.area,
+      location: nearbyPoint,
+    );
+
+    expect(nearbyName, startsWith('Near '));
+    expect(displayPlaceName(legacyPin), nearbyName);
+    expect(pinnedPlaceName(eac.location), eac.name);
+    expect(pinnedPlaceName(const LatLng(14.66, 121.04)), 'Pinned location');
+  });
+
+  testWidgets('shows a nearby label for legacy pinned-place suggestions', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+    );
+    addTearDown(state.dispose);
+    final eac = mockPlaces.firstWhere((place) => place.id == 'eac');
+    final legacyPin = Place(
+      id: 'legacy-pin',
+      name: 'Pinned location',
+      area: 'Manila',
+      type: PlaceType.area,
+      location: LatLng(eac.location.latitude, eac.location.longitude + 0.003),
+    );
+    await state.recordRecentPlace(legacyPin);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QuickRouteScope(
+          notifier: state,
+          child: Scaffold(
+            body: InlineLocationSearchField(
+              isOrigin: true,
+              currentPlace: legacyPin,
+              otherPlace: null,
+              onSelected: (_) {},
+              repository: _DeferredPlaceRepository(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final displayName = displayPlaceName(legacyPin);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      displayName,
+    );
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText && widget.text.toPlainText() == displayName,
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('search suggestions remain selectable above trip details', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(390, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: loadFixtureGtfsPlanner,
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+    await state.setMaximumWalkingDistance(2000);
+    state
+      ..setOriginPlace(
+        const Place(
+          id: 'origin',
+          name: 'Origin',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: LatLng(14.56, 120.98),
+        ),
+      )
+      ..setDestinationPlace(
+        const Place(
+          id: 'destination',
+          name: 'Destination',
+          area: 'Manila',
+          type: PlaceType.stop,
+          location: LatLng(14.57, 120.98),
+        ),
+      );
+    const suggestion = Place(
+      id: 'suggestion',
+      name: 'Bambang Test Place',
+      area: 'Manila',
+      type: PlaceType.landmark,
+      location: LatLng(14.61, 120.982),
+    );
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: MaterialApp(
+          home: TransitPlannerScreen(
+            showNavigationChrome: false,
+            repository: MockPlaceRepository(places: const [suggestion]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Trip Details'), findsOneWidget);
+
+    await tester.tap(find.byType(TextField).first);
+    await tester.enterText(find.byType(TextField).first, 'Bambang Test Place');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+
+    final result = find.byWidgetPredicate(
+      (widget) =>
+          widget is RichText && widget.text.toPlainText() == suggestion.name,
+    );
+    expect(result, findsOneWidget);
+    final resultBounds = tester.getRect(result);
+    final detailsBounds = tester.getRect(find.text('Trip Details'));
+    expect(resultBounds.center.dy, greaterThan(detailsBounds.top));
+
+    await tester.tap(result);
+    await tester.pump();
+    expect(state.originPlace?.id, suggestion.id);
+    expect(tester.takeException(), isNull);
   });
 }
 

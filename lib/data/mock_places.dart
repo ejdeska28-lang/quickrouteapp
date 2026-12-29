@@ -299,3 +299,30 @@ const mockPlaces = <Place>[
     transportModes: ['Jeepney', 'E-jeep', 'City bus (PUB)'],
   ),
 ];
+
+const pinnedPlaceExactMatchMeters = 150.0;
+const pinnedPlaceNearbyMatchMeters = 500.0;
+
+Place nearestMockPlace(LatLng point) => mockPlaces.reduce(
+  (first, second) =>
+      const Distance().as(LengthUnit.Meter, point, first.location) <
+          const Distance().as(LengthUnit.Meter, point, second.location)
+      ? first
+      : second,
+);
+
+String pinnedPlaceName(LatLng point) {
+  final nearest = nearestMockPlace(point);
+  final distance = const Distance().as(
+    LengthUnit.Meter,
+    point,
+    nearest.location,
+  );
+  if (distance <= pinnedPlaceExactMatchMeters) return nearest.name;
+  if (distance <= pinnedPlaceNearbyMatchMeters) return 'Near ${nearest.name}';
+  return 'Pinned location';
+}
+
+String displayPlaceName(Place place) => place.name == 'Pinned location'
+    ? pinnedPlaceName(place.location)
+    : place.name;

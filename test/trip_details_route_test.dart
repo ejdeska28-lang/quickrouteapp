@@ -172,37 +172,60 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(state.routes.map((route) => route.id).toList().take(5), [
+      expect(state.routes.map((route) => route.id), [
         'route-a',
         'route-b',
         'route-c',
-        'route-d',
-        'route-unknown',
       ]);
-      expect(state.routes.last.id, 'walk-origin-destination');
+      expect(state.routes, hasLength(3));
       expect(state.routes.first.tags, contains('Optimal'));
-      expect(find.text('Jeepney via España Blvd'), findsOneWidget);
-      expect(find.text('Route J-A'), findsOneWidget);
-      expect(state.routes.first.fareForPassenger('Regular'), 50);
+      expect(state.routes[1].tags, contains('Fastest'));
+      expect(state.routes[2].tags, contains('Cheapest'));
+      expect(find.textContaining('Cheapest transit'), findsOneWidget);
+      expect(
+        state.routes
+            .where(
+              (route) => route.tags.any(
+                const {'Optimal', 'Fastest', 'Cheapest'}.contains,
+              ),
+            )
+            .length,
+        3,
+      );
       expect(
         state.routes.where((route) => route.id == 'route-a'),
         hasLength(1),
       );
+      expect(state.routes.any((route) => route.id == 'route-unknown'), isFalse);
       expect(
-        state.routes.firstWhere((route) => route.id == 'route-unknown').tags,
-        isNot(contains('Fastest')),
+        state.routes.any((route) => route.id == 'walk-only-candidate'),
+        isFalse,
       );
+      expect(
+        state.routes
+            .firstWhere((route) => route.tags.contains('Cheapest'))
+            .legs
+            .any((leg) => leg.transportMode != 'Walk'),
+        isTrue,
+      );
+      expect(find.text('Jeepney via España Blvd'), findsOneWidget);
+      expect(find.text('Route J-A'), findsOneWidget);
+      expect(state.routes.first.fareForPassenger('Regular'), 50);
 
-      final otherRoute = state.routes.firstWhere(
-        (route) => route.id == 'route-d',
+      final fastestRoute = state.routes.firstWhere(
+        (route) => route.id == 'route-b',
       );
-      state.selectRoute(otherRoute);
-      expect(state.selectedRoute.id, 'route-d');
+      state.selectRoute(fastestRoute);
+      expect(state.selectedRoute.id, 'route-b');
       await tester.pump();
       expect(find.text('Trip timeline'), findsOneWidget);
-      expect(find.text('Walk about 50 m to Origin'), findsOneWidget);
-      expect(find.text('Walk about 50 m to Destination'), findsOneWidget);
-      expect(find.text('Ride 6 stops · 35 min · ₱65.00'), findsOneWidget);
+      expect(
+        state.selectedRoute.legs
+            .where((leg) => leg.transportMode == 'Walk')
+            .map((leg) => leg.distanceMeters),
+        [100, 100],
+      );
+      expect(find.text('Ride 6 stops · 15 min · ₱80.00'), findsOneWidget);
       expect(find.text('Get off at Destination'), findsOneWidget);
       expect(find.byIcon(Icons.trip_origin), findsOneWidget);
 
@@ -210,13 +233,13 @@ void main() {
       await _waitForApi(tester, state);
       await tester.pump();
       expect(state.routes.first.id, 'route-b');
-      expect(state.routes.first.tags, contains('Optimal'));
+      expect(state.routes.first.tags, containsAll({'Optimal', 'Fastest'}));
       expect(
         state.routes.firstWhere((route) => route.id == 'route-d').tags,
         contains('Cheapest'),
       );
-      expect(state.selectedRoute.id, 'route-d');
-      expect(state.selectedRoute.fareForPassenger('Student'), 5);
+      expect(state.selectedRoute.id, 'route-b');
+      expect(state.selectedRoute.fareForPassenger('Student'), 10);
     },
   );
 
@@ -505,6 +528,21 @@ TransitApiPlan _rankingFixturePlan() {
         walkingMeters: 300,
         origin: origin,
         destination: destination,
+      ),
+      TransitApiRoute(
+        id: 'walk-only-candidate',
+        title: 'Walk-only alternative',
+        transfers: 0,
+        estimatedMinutes: null,
+        walkingDistanceMeters: 5000,
+        totalFare: 0,
+        faresByPassenger: const {
+          'regular': 0,
+          'student': 0,
+          'senior': 0,
+          'pwd': 0,
+        },
+        rides: const [],
       ),
     ],
     originStop: origin,

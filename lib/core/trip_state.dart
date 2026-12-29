@@ -234,7 +234,7 @@ class QuickRouteState extends ChangeNotifier {
           : supportedModes;
     } else {
       _preferredTransportModes = switch (prefs.getString(_transportKey)) {
-        'LRT' => {'LRT-1'},
+        'LRT' => {'LRT-1', 'LRT-2'},
         'Jeep / E-jeep' => {'Jeepney'},
         'Bus' => {'City bus (PUB)'},
         _ => _preferredTransportModes,
@@ -1108,12 +1108,13 @@ class QuickRouteState extends ChangeNotifier {
       candidates,
       passengerType: _passengerType,
     );
-    _routes = [...rankedRoutes, walkingRoute];
+    _routes = _withWalkingFallback(rankedRoutes, walkingRoute);
     _selectedRoute = rankedRoutes.firstWhere(
       (route) => route.tags.contains(previousRanking ?? 'Optimal'),
       orElse: () => _routes.firstWhere(
         (route) => _routeSignature(route) == previousSignature,
-        orElse: () => walkingRoute,
+        orElse: () =>
+            rankedRoutes.isNotEmpty ? rankedRoutes.first : walkingRoute,
       ),
     );
     if (_isNavigating && _routeSignature(_selectedRoute) != previousSignature) {
@@ -1187,7 +1188,7 @@ class QuickRouteState extends ChangeNotifier {
                   'maximum. Increase the walking limit in Settings or choose '
                   'stops closer to transit. Showing a walking alternative.';
         if (localTransitRoutes.isNotEmpty) {
-          _routes = [...localTransitRoutes, walkingRoute];
+          _routes = _withWalkingFallback(localTransitRoutes, walkingRoute);
           _modeRoutes = _routes;
           _selectedRoute = localTransitRoutes.first;
           _apiRouteNotice = '$_apiRouteNotice Showing local GTFS fallback.';
@@ -1208,7 +1209,7 @@ class QuickRouteState extends ChangeNotifier {
         matchingRoutes,
         passengerType: _passengerType,
       );
-      _routes = [...rankedRoutes, walkingRoute];
+      _routes = _withWalkingFallback(rankedRoutes, walkingRoute);
       _modeRoutes = _routes;
       _selectedRoute = rankedRoutes.firstWhere(
         (route) => route.id == _preferredApiRouteId,
@@ -1262,6 +1263,11 @@ class QuickRouteState extends ChangeNotifier {
   bool _hasTransitLeg(DemoRoute route) =>
       route.legs.any((leg) => leg.transportMode != 'Walk');
 
+  List<DemoRoute> _withWalkingFallback(
+    List<DemoRoute> routes,
+    DemoRoute walkingRoute,
+  ) => [...routes, if (routes.length < 3) walkingRoute];
+
   List<DemoRoute> _rankAndOrderRoutes(
     Iterable<DemoRoute> candidates, {
     required String passengerType,
@@ -1306,21 +1312,20 @@ class QuickRouteState extends ChangeNotifier {
         .where((route) => route.durationAvailable)
         .toList(growable: false);
     final cheapestCandidates = uniqueRoutes
-        .where((route) => route.fareForPassenger(passengerType) != null)
+        .where(
+          (route) =>
+              _hasTransitLeg(route) &&
+              route.fareForPassenger(passengerType) != null,
+        )
         .toList(growable: false);
 
     addWinner(optimalRoute, 'Optimal');
     addWinner(_fastestRoute(fastestCandidates), 'Fastest');
     addWinner(_cheapestRoute(cheapestCandidates, passengerType), 'Cheapest');
 
-    final orderedSignatures = [
-      ...orderedWinnerSignatures,
-      for (final route in uniqueRoutes)
-        if (!orderedWinnerSignatures.contains(_candidateRouteSignature(route)))
-          _candidateRouteSignature(route),
-    ];
+    if (orderedWinnerSignatures.isEmpty) return [uniqueRoutes.first];
     return [
-      for (final signature in orderedSignatures)
+      for (final signature in orderedWinnerSignatures)
         _routeWithRankLabels(
           routesBySignature[signature]!,
           labelsBySignature[signature] ?? const {},
@@ -1471,10 +1476,13 @@ class QuickRouteState extends ChangeNotifier {
           originPlace: origin,
           destinationPlace: _placeFromTransitStop(firstStop),
           walkingDistance: accessMeters,
+          geometry: [origin.location, firstStop.location],
+          geometryIsApproximate: true,
           routeName: 'Walk',
           startName: origin.name,
           endName: firstStop.name,
           durationAvailable: false,
+          distanceMeters: accessMeters,
         ),
       );
     }
@@ -1502,7 +1510,8 @@ class QuickRouteState extends ChangeNotifier {
           geometry:
               ride.geometry ??
               [ride.boardingStop.location, ride.alightingStop.location],
-          geometryIsApproximate: ride.geometryIsApproximate,
+          geometryIsApproximate:
+              ride.geometryIsApproximate || ride.geometry == null,
           routeName: ride.route.id,
           startName: ride.boardingStop.name,
           endName: ride.alightingStop.name,
@@ -1522,10 +1531,13 @@ class QuickRouteState extends ChangeNotifier {
           originPlace: _placeFromTransitStop(lastStop),
           destinationPlace: destination,
           walkingDistance: egressMeters,
+          geometry: [lastStop.location, destination.location],
+          geometryIsApproximate: true,
           routeName: 'Walk',
           startName: lastStop.name,
           endName: destination.name,
           durationAvailable: false,
+          distanceMeters: egressMeters,
         ),
       );
     }
@@ -1713,6 +1725,7 @@ class QuickRouteState extends ChangeNotifier {
               estimatedMinutes: routedMinutes,
               walkingDistance: routedDistance,
               distanceMeters: routedDistance,
+              durationAvailable: true,
             ),
           );
         } else {
@@ -1741,10 +1754,20 @@ class QuickRouteState extends ChangeNotifier {
     ];
     _selectedRoute = updatedRoute;
     _isRouteGeometryLoading = false;
-    _routeGeometryNotice = hasFailure
-        ? 'Some walking lines are approximate because OSRM is unavailable'
-              '${failureMessage == null ? '.' : ': $failureMessage'}'
-        : null;
+    final geometryNotices = <String>[
+      if (hasFailure)
+        'Some walking lines are approximate because OSRM is unavailable'
+            '${failureMessage == null ? '.' : ': $failureMessage'}',
+      if (legs.any(
+        (leg) =>
+            leg.transportMode != 'Walk' &&
+            (leg.geometryIsApproximate || leg.path.length < 2),
+      ))
+        'Transit geometry is unavailable for some segments; only stop markers are shown.',
+    ];
+    _routeGeometryNotice = geometryNotices.isEmpty
+        ? null
+        : geometryNotices.join(' ');
     notifyListeners();
   }
 
@@ -1840,7 +1863,7 @@ class QuickRouteState extends ChangeNotifier {
 
   Future<void> setPreferredTransport(String value) async {
     final modes = switch (value) {
-      'LRT' => {'LRT-1'},
+      'LRT' => {'LRT-1', 'LRT-2'},
       'Jeep / E-jeep' => {'Jeepney'},
       'Bus' => {'City bus (PUB)'},
       _ => _preferredTransportModes,
