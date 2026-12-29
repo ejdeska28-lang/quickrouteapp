@@ -1,0 +1,4 @@
+route_id,route_short_name,route_long_name
+R1,R1,Timed direct route
+R2,R2,First transfer route
+R3,R3,Second transfer route

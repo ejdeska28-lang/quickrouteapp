@@ -6,11 +6,13 @@
     "lrt1": {
       "source": {
         "operator": "Light Rail Manila Corporation (LRMC)",
-        "url": "https://lrmc.ph/",
+        "url": "https://lrmc.ph/our-business-featured/operating-hours/",
+        "image_url": "https://i0.wp.com/lrmc.ph/wp-content/uploads/2025/06/New-Adjusted-Train-Service-Hours.png?resize=1024%2C576&ssl=1",
         "effective_date": "2025-03-26",
         "publication_date": null,
+        "access_date": "2026-12-29",
         "schedule_status": "official_schedule_image_effective_date_known",
-        "notes": "Based on the official LRT-1 Train Service Hours image supplied for this project. The image gives first/last train departures at the line terminals, not station-specific times for the Manila stops. Terminal times are applied conservatively as line-direction cutoffs together with GTFS boarding windows."
+        "notes": "The official operating-hours page currently publishes an image labeled effective 2025-03-26. It gives first/last train departures from the line terminals, not station-specific times for the Manila stops. This JSON is a reference record only; neither planner reads it or applies these times as service cutoffs."
       },
       "station_order_south_to_north": [
         "Vito Cruz LRT",
@@ -56,11 +58,13 @@
     "lrt2": {
       "source": {
         "operator": "Light Rail Transit Authority (LRTA)",
-        "url": "https://www.lrta.gov.ph/",
+        "url": "https://www.lrta.gov.ph/train-operating-schedule/",
+        "image_url": "https://www.lrta.gov.ph/wp-content/uploads/2025/12/Closing-Time-of-Stations-1024x1024.jpg",
         "effective_date": null,
         "publication_date": null,
+        "access_date": "2026-12-29",
         "schedule_status": "official_source_date_unverified",
-        "notes": "Station closing-time graphic supplied for this project and confirmed by the project owner as sourced from the official LRTA website. No publication or effective date is visible in the image; do not treat these times as a verified current timetable. LRTA's 2026-10-29 operations report says operations commenced at 05:00 on that date; it does not verify this graphic's station closing times or 04:50 station-opening time.",
+        "notes": "The official page publishes station closing times, says all stations open daily at 04:50, and states that the graphic includes weekends and holidays. No publication or effective date is shown; do not treat it as a date-verified timetable. This JSON is a reference record only; neither planner reads it or applies these times as service cutoffs. LRTA's 2026-10-29 operations report says operations commenced at 05:00 that day but does not establish a recurring timetable.",
         "corroborating_source": "https://www.lrta.gov.ph/train-operations-report-2026-10-29/"
       },
       "all_stations_open": "04:50",

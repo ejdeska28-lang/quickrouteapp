@@ -323,6 +323,119 @@ void main() {
     );
     expect(requests, 0);
   });
+
+  test(
+    'OSRM replaces backend walking estimates and repeated loads stay stable',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final geometry = FakeRouteGeometryService(
+        distanceMeters: 100,
+        durationSeconds: 30,
+      );
+      final state = QuickRouteState(
+        routeGeometryService: geometry,
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async => http.Response(jsonEncode(_timedPlan()), 200),
+        ),
+        clock: () => DateTime(2026, 6, 1, 8),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+
+      state
+        ..setOriginPlace(_place('origin', 14.56, 120.98))
+        ..setDestinationPlace(_place('destination', 14.60, 121.0));
+      await _waitForApi(state);
+      await _waitForRouteGeometry(state);
+
+      expect(state.selectedRoute.durationBreakdownMinutes, 15);
+      expect(state.selectedRoute.totalMinutes, 15);
+      expect(state.selectedRoute.walkingMinutes, 2);
+      expect(state.selectedRoute.ridingMinutes, 10);
+      expect(state.selectedRoute.initialWaitingMinutes, 3);
+      expect(state.selectedRoute.arrivalTime, DateTime(2026, 6, 1, 8, 15));
+      expect(state.selectedRoute.walkingDistance, 200);
+
+      state.selectRoute(state.selectedRoute);
+      await _waitForRouteGeometry(state);
+      expect(state.selectedRoute.totalMinutes, 15);
+      expect(state.selectedRoute.arrivalTime, DateTime(2026, 6, 1, 8, 15));
+    },
+  );
+
+  test('failed OSRM keeps backend walking estimates in route totals', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(
+        failureMessage: 'Service unavailable',
+      ),
+      gtfsLoader: () async {
+        throw const TransitDataException('Fixture feed unavailable.');
+      },
+      transitPlanner: _apiClient(
+        (_) async => http.Response(jsonEncode(_timedPlan()), 200),
+      ),
+      clock: () => DateTime(2026, 6, 1, 8),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+
+    state
+      ..setOriginPlace(_place('origin', 14.56, 120.98))
+      ..setDestinationPlace(_place('destination', 14.60, 121.0));
+    await _waitForApi(state);
+    await _waitForRouteGeometry(state);
+
+    expect(state.selectedRoute.totalMinutes, 17);
+    expect(state.selectedRoute.durationBreakdownMinutes, 17);
+    expect(state.selectedRoute.walkingMinutes, 4);
+    expect(state.selectedRoute.initialWaitingMinutes, 3);
+    expect(state.selectedRoute.arrivalTime, DateTime(2026, 6, 1, 8, 17));
+  });
+
+  test(
+    'transfer route totals show initial and transfer waits separately',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(
+          failureMessage: 'Service unavailable',
+        ),
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async =>
+              http.Response(jsonEncode(_timedPlan(includeTransfer: true)), 200),
+        ),
+        clock: () => DateTime(2026, 6, 1, 8),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+
+      state
+        ..setOriginPlace(_place('origin', 14.56, 120.98))
+        ..setDestinationPlace(_place('destination', 14.60, 121.0));
+      await _waitForApi(state);
+      await _waitForRouteGeometry(state);
+
+      final route = state.selectedRoute;
+      expect(route.walkingMinutes, 4);
+      expect(route.ridingMinutes, 18);
+      expect(route.initialWaitingMinutes, 3);
+      expect(route.transferWaitingMinutes, 4);
+      expect(route.durationBreakdownMinutes, 29);
+      expect(route.totalMinutes, 29);
+      expect(route.arrivalTime, DateTime(2026, 6, 1, 8, 29));
+      expect(
+        route.steps.map((step) => step.title),
+        containsAll(['Wait to board Jeepney', 'Wait to transfer to Bus']),
+      );
+    },
+  );
 }
 
 TransitPlanner _apiClient(
@@ -385,6 +498,67 @@ Map<String, Object?> _unknownFarePlan() => {
   'feed_vintage': '2013-2015',
   'estimate_disclaimer': 'Transit schedules and fares are estimates.',
 };
+
+Map<String, Object?> _timedPlan({bool includeTransfer = false}) {
+  final firstRide =
+      _fareLeg(
+          routeId: 'J1',
+          mode: 'jeepney',
+          routeName: 'J1',
+          boarding: _stop('A', 'North Terminal', 14.56, 120.981),
+          alighting: _stop('X', 'Central Station', 14.58, 120.99),
+          fares: {'regular': 12.0, 'student': 9.6, 'senior': 9.6, 'pwd': 9.6},
+        )
+        ..['estimated_minutes'] = 10
+        ..['wait_minutes'] = 3;
+  final rides = <Map<String, Object>>[firstRide];
+  if (includeTransfer) {
+    rides.add(
+      _fareLeg(
+          routeId: 'B1',
+          mode: 'bus',
+          routeName: 'B1',
+          boarding: _stop('X', 'Central Station', 14.58, 120.99),
+          alighting: _stop('B', 'South Terminal', 14.60, 120.999),
+          fares: {
+            'regular': 15.0,
+            'student': 12.0,
+            'senior': 12.0,
+            'pwd': 12.0,
+          },
+        )
+        ..['estimated_minutes'] = 8
+        ..['wait_minutes'] = 4,
+    );
+  }
+  final totalFare = includeTransfer ? 27.0 : 12.0;
+  return {
+    'routes': [
+      {
+        'id': includeTransfer ? 'gtfs-transfer' : 'gtfs-direct',
+        'title': includeTransfer ? 'Jeepney + Bus' : 'Jeepney J1',
+        'transfers': includeTransfer ? 1 : 0,
+        'estimated_minutes': includeTransfer ? 29 : 17,
+        'walking_distance_meters': 300,
+        'access_walking_distance_meters': 150,
+        'egress_walking_distance_meters': 150,
+        'total_fare': totalFare,
+        'fares_by_passenger': {
+          'regular': totalFare,
+          'student': includeTransfer ? 21.6 : 9.6,
+          'senior': includeTransfer ? 21.6 : 9.6,
+          'pwd': includeTransfer ? 21.6 : 9.6,
+        },
+        'legs': rides,
+      },
+    ],
+    'origin_stop': _stop('A', 'North Terminal', 14.56, 120.981),
+    'destination_stop': _stop('B', 'South Terminal', 14.60, 120.999),
+    'data_source': 'test feed',
+    'feed_vintage': 'test',
+    'estimate_disclaimer': 'Test estimate.',
+  };
+}
 
 Map<String, Object?> _knownFarePlan() => {
   'routes': [
@@ -469,4 +643,12 @@ Future<void> _waitForApi(QuickRouteState state) async {
     await Future<void>.value();
   }
   fail('Transit API request did not complete.');
+}
+
+Future<void> _waitForRouteGeometry(QuickRouteState state) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    if (!state.isRouteGeometryLoading) return;
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+  fail('Route geometry request did not complete.');
 }

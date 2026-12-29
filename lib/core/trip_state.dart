@@ -653,6 +653,7 @@ class QuickRouteState extends ChangeNotifier {
         ? null
         : _serializeFareQuote(segment.fareQuote!),
     'geometryIsApproximate': segment.geometryIsApproximate,
+    'waitMinutes': segment.waitMinutes,
     'routeName': segment.routeName,
     'startName': segment.startName,
     'endName': segment.endName,
@@ -704,6 +705,9 @@ class QuickRouteState extends ChangeNotifier {
       intermediateStops: intermediateStops,
       fareQuote: fareQuote,
       geometryIsApproximate: decoded['geometryIsApproximate'] == true,
+      waitMinutes: decoded['waitMinutes'] is int
+          ? decoded['waitMinutes'] as int
+          : null,
       routeName: decoded['routeName'] is String
           ? decoded['routeName'] as String
           : direction,
@@ -1446,7 +1450,14 @@ class QuickRouteState extends ChangeNotifier {
         : null;
     var accessMeters = 0;
     var egressMeters = 0;
-    if (apiRoute.rides.isNotEmpty && apiRoute.walkingDistanceMeters > 0) {
+    final hasSeparateWalkingDistances =
+        apiRoute.accessWalkingDistanceMeters != null &&
+        apiRoute.egressWalkingDistanceMeters != null;
+    if (hasSeparateWalkingDistances) {
+      accessMeters = apiRoute.accessWalkingDistanceMeters!;
+      egressMeters = apiRoute.egressWalkingDistanceMeters!;
+    } else if (apiRoute.rides.isNotEmpty &&
+        apiRoute.walkingDistanceMeters > 0) {
       final firstStop = apiRoute.rides.first.boardingStop;
       final lastStop = apiRoute.rides.last.alightingStop;
       final accessGap = _distanceMeters(origin.location, firstStop.location);
@@ -1462,6 +1473,47 @@ class QuickRouteState extends ChangeNotifier {
         egressMeters = apiRoute.walkingDistanceMeters - accessMeters;
       }
     }
+    final rideDurationsKnown = apiRoute.rides.every(
+      (ride) => ride.estimatedMinutes != null,
+    );
+    final rideAndWaitMinutes = apiRoute.rides.fold<int>(
+      0,
+      (total, ride) =>
+          total + (ride.estimatedMinutes ?? 0) + (ride.waitMinutes ?? 0),
+    );
+    int? legacyWalkingMinutes;
+    if (apiRoute.estimatedMinutes != null && rideDurationsKnown) {
+      legacyWalkingMinutes = apiRoute.estimatedMinutes! - rideAndWaitMinutes;
+      if (legacyWalkingMinutes < 0) {
+        throw const FormatException(
+          'Route total is shorter than its ride and wait durations.',
+        );
+      }
+    }
+    final walkingMetersTotal = accessMeters + egressMeters;
+    int accessWalkingMinutes;
+    int egressWalkingMinutes;
+    if (hasSeparateWalkingDistances) {
+      accessWalkingMinutes = (accessMeters / 75).ceil();
+      egressWalkingMinutes = (egressMeters / 75).ceil();
+      if (legacyWalkingMinutes != null &&
+          accessWalkingMinutes + egressWalkingMinutes != legacyWalkingMinutes) {
+        throw const FormatException(
+          'Route total does not match its access and egress walking durations.',
+        );
+      }
+    } else {
+      final totalWalkingMinutes =
+          legacyWalkingMinutes ?? (walkingMetersTotal / 75).ceil();
+      if (walkingMetersTotal == 0) {
+        accessWalkingMinutes = 0;
+        egressWalkingMinutes = 0;
+      } else {
+        accessWalkingMinutes =
+            (totalWalkingMinutes * accessMeters / walkingMetersTotal).round();
+        egressWalkingMinutes = totalWalkingMinutes - accessWalkingMinutes;
+      }
+    }
     final legs = <Segment>[];
     if (accessMeters > 0) {
       final firstStop = apiRoute.rides.first.boardingStop;
@@ -1471,7 +1523,7 @@ class QuickRouteState extends ChangeNotifier {
           origin: origin.name,
           destination: firstStop.name,
           direction: 'Walk to ${firstStop.name}',
-          estimatedMinutes: 0,
+          estimatedMinutes: accessWalkingMinutes,
           fare: 0,
           originPlace: origin,
           destinationPlace: _placeFromTransitStop(firstStop),
@@ -1481,7 +1533,7 @@ class QuickRouteState extends ChangeNotifier {
           routeName: 'Walk',
           startName: origin.name,
           endName: firstStop.name,
-          durationAvailable: false,
+          durationAvailable: true,
           distanceMeters: accessMeters,
         ),
       );
@@ -1496,6 +1548,7 @@ class QuickRouteState extends ChangeNotifier {
               ? ride.route.shortName
               : ride.route.longName,
           estimatedMinutes: ride.estimatedMinutes ?? 0,
+          waitMinutes: ride.waitMinutes,
           fare:
               ride.fareQuote?.faresByPassenger['regular'] ??
               (apiRoute.rides.length == 1 ? fares['Regular'] : null) ??
@@ -1526,7 +1579,7 @@ class QuickRouteState extends ChangeNotifier {
           origin: lastStop.name,
           destination: destination.name,
           direction: 'Walk to ${destination.name}',
-          estimatedMinutes: 0,
+          estimatedMinutes: egressWalkingMinutes,
           fare: 0,
           originPlace: _placeFromTransitStop(lastStop),
           destinationPlace: destination,
@@ -1536,9 +1589,17 @@ class QuickRouteState extends ChangeNotifier {
           routeName: 'Walk',
           startName: lastStop.name,
           endName: destination.name,
-          durationAvailable: false,
+          durationAvailable: true,
           distanceMeters: egressMeters,
         ),
+      );
+    }
+    final calculatedDurationMinutes = totalRouteDurationMinutes(legs);
+    if (apiRoute.estimatedMinutes != null &&
+        rideDurationsKnown &&
+        calculatedDurationMinutes != apiRoute.estimatedMinutes) {
+      throw const FormatException(
+        'Route total does not match its walking, wait, and ride components.',
       );
     }
     return RouteOption(
@@ -1546,7 +1607,7 @@ class QuickRouteState extends ChangeNotifier {
       label: 'Backend API · Route ${index + 1}',
       title: _displayApiRouteTitle(apiRoute.rides, apiRoute.title),
       legs: List.unmodifiable(legs),
-      estimatedMinutes: apiRoute.estimatedMinutes ?? 0,
+      estimatedMinutes: calculatedDurationMinutes,
       totalFare: fares['Regular'] ?? 0,
       transfers: apiRoute.transfers,
       walkingDistance: apiRoute.walkingDistanceMeters,
@@ -1557,6 +1618,10 @@ class QuickRouteState extends ChangeNotifier {
       geometry: [for (final leg in legs) ...leg.path],
       faresByPassengerType: fares,
       departureTime: _departureTimeForChoice(),
+      waitingMinutes: apiRoute.rides.fold<int>(
+        0,
+        (total, ride) => total + (ride.waitMinutes ?? 0),
+      ),
       dataSource: '$source • ${plan.disclaimer}',
       durationAvailable: apiRoute.estimatedMinutes != null,
     );
@@ -1693,9 +1758,6 @@ class QuickRouteState extends ChangeNotifier {
     var hasFailure = false;
     String? failureMessage;
     final legs = <TransportLeg>[];
-    var walkingMinutesAdjustment = 0;
-    var walkingDistanceMeters = 0;
-    var hasWalkingLeg = false;
     for (final leg in route.legs) {
       final profile = switch (leg.transportMode) {
         'Walk' => OsrmProfile.walking,
@@ -1715,9 +1777,6 @@ class QuickRouteState extends ChangeNotifier {
         if (profile == OsrmProfile.walking) {
           final routedDistance = result.distanceMeters.round();
           final routedMinutes = (result.durationSeconds / 60).ceil();
-          hasWalkingLeg = true;
-          walkingDistanceMeters += routedDistance;
-          walkingMinutesAdjustment += routedMinutes - leg.estimatedMinutes;
           legs.add(
             leg.copyWith(
               geometry: result.geometry,
@@ -1743,10 +1802,10 @@ class QuickRouteState extends ChangeNotifier {
     final updatedRoute = route.copyWith(
       legs: legs,
       geometry: _joinedGeometry(legs),
-      estimatedMinutes: route.estimatedMinutes + walkingMinutesAdjustment,
-      walkingDistance: hasWalkingLeg
-          ? walkingDistanceMeters
-          : route.walkingDistance,
+      estimatedMinutes: totalRouteDurationMinutes(legs),
+      walkingDistance: legs
+          .where((leg) => leg.transportMode == 'Walk')
+          .fold<int>(0, (total, leg) => total + leg.distanceMeters),
     );
     _routes = [
       for (final candidate in _routes)

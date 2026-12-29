@@ -98,7 +98,9 @@ void main() {
     expect(find.textContaining('Cheapest'), findsOneWidget);
     expect(find.text('More options (1)'), findsOneWidget);
     expect(
-      find.text('Estimates from 2013–2015 schedules, not live service.'),
+      find.text(
+        '2013–2015 schedule estimates; current service is unconfirmed.',
+      ),
       findsOneWidget,
     );
 
@@ -111,12 +113,32 @@ void main() {
     expect(find.text('Fare comparison'), findsNothing);
     expect(find.text('Per-leg breakdown'), findsNothing);
     expect(find.text('Fare basis'), findsOneWidget);
-    expect(find.text('Excludes waiting and transfer time'), findsOneWidget);
+    expect(
+      find.text(
+        'Includes available wait estimates; extra transfer time is not estimated',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      state.selectedRoute.durationBreakdownMinutes,
+      state.selectedRoute.totalMinutes,
+    );
+    if (state.selectedRoute.initialWaitingMinutes > 0) {
+      expect(find.textContaining('Wait to board'), findsOneWidget);
+    }
+    if (state.selectedRoute.transferWaitingMinutes > 0) {
+      expect(find.textContaining('Transfer wait'), findsOneWidget);
+    }
     await tester.tap(find.byTooltip('Why estimates?'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(
-      find.textContaining('Travel times exclude live arrival information'),
+      find.textContaining('Live arrivals are unavailable'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('do not prove current service'), findsOneWidget);
+    expect(
+      find.textContaining('Official operating hours are not live departures'),
       findsOneWidget,
     );
     expect(

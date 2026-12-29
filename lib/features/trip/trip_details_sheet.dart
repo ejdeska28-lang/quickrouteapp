@@ -355,7 +355,7 @@ class _ExpandableEstimateNoticeState extends State<_ExpandableEstimateNotice> {
           children: [
             const Expanded(
               child: Text(
-                'Estimates from 2013–2015 schedules, not live service.',
+                '2013–2015 schedule estimates; current service is unconfirmed.',
                 style: TextStyle(
                   color: Color(0xFF5C4C46),
                   fontSize: 12,
@@ -380,8 +380,10 @@ class _ExpandableEstimateNoticeState extends State<_ExpandableEstimateNotice> {
           const Padding(
             padding: EdgeInsets.fromLTRB(2, 0, 8, 8),
             child: Text(
-              'Schedules and fares may be outdated. Travel times exclude '
-              'live arrival information and traffic conditions.',
+              'Calendar dates were extended during preparation and do not '
+              'prove current service. Official operating hours are not live '
+              'departures or service status. Live arrivals are unavailable; '
+              'schedules and fares may be outdated.',
               style: TextStyle(
                 color: Color(0xFF5C4C46),
                 fontSize: 12,
@@ -778,7 +780,10 @@ class RouteDetailView extends StatelessWidget {
                     ),
                   const SizedBox(height: 4),
                   const Tooltip(
-                    message: 'Waiting and transfer time are not included.',
+                    message:
+                        'Where available, estimated waits before '
+                        'boarding and between rides are included. Extra '
+                        'walking or time to change platforms is not estimated.',
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -786,7 +791,8 @@ class RouteDetailView extends StatelessWidget {
                         SizedBox(width: 5),
                         Flexible(
                           child: Text(
-                            'Excludes waiting and transfer time',
+                            'Includes available wait estimates; extra '
+                            'transfer time is not estimated',
                             style: TextStyle(
                               color: Color(0xFF5C4C46),
                               fontSize: 12,
@@ -1138,6 +1144,14 @@ class StepList extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (var index = 0; index < segments.length; index++) ...[
+          if (segments[index].transportMode != 'Walk' &&
+              (segments[index].waitMinutes ?? 0) > 0)
+            _WaitingTimelineRow(
+              minutes: segments[index].waitMinutes!,
+              isTransfer: segments
+                  .take(index)
+                  .any((segment) => segment.transportMode != 'Walk'),
+            ),
           if (index > 0 &&
               segments[index - 1].transportMode != 'Walk' &&
               segments[index].transportMode != 'Walk')
@@ -1189,12 +1203,39 @@ class _TransferTimelineRow extends StatelessWidget {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            'Transfer at ${_shortStopName(stopName)} · time not included',
+            'Transfer at ${_shortStopName(stopName)} · extra walking or '
+            'station time is not estimated',
             style: const TextStyle(
               color: Color(0xFF5C4C46),
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _WaitingTimelineRow extends StatelessWidget {
+  const _WaitingTimelineRow({required this.minutes, required this.isTransfer});
+
+  final int minutes;
+  final bool isTransfer;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 40, bottom: 8),
+    child: Row(
+      children: [
+        const Icon(Icons.schedule, size: 16, color: Color(0xFF701C2B)),
+        const SizedBox(width: 6),
+        Text(
+          '${isTransfer ? 'Transfer wait' : 'Wait to board'} · $minutes min',
+          style: const TextStyle(
+            color: Color(0xFF5C4C46),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
           ),
         ),
       ],
@@ -1229,7 +1270,7 @@ class _TimelineSegmentRow extends StatelessWidget {
         : 'Duration unavailable';
     if (_isWalking) {
       return 'Walk about ${segment.distanceMeters} m to '
-          '${_shortStopName(segment.endName)}';
+          '${_shortStopName(segment.endName)} · $duration';
     }
     final stopCount = segment.stopCount;
     final stopLabel = stopCount == 1 ? 'stop' : 'stops';

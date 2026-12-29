@@ -1,0 +1,4 @@
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+X,Transfer,14.5900,120.9900
+B,Destination,14.6000,121.0000

@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:quickroute/data/local_gtfs_planner.dart';
+import 'package:quickroute/data/mock_routes.dart' show Segment;
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/data/transit_fare_rules.dart';
 
@@ -67,7 +70,6 @@ B1,bus
     final directRide = directRoute.legs.single;
     expect(directRide.path, [
       const LatLng(14.56, 120.98),
-      const LatLng(14.57, 120.98),
       const LatLng(14.58, 120.98),
     ]);
     expect(directRide.geometryIsApproximate, isTrue);
@@ -77,6 +79,9 @@ B1,bus
     expect(directRoute.waitingMinutes, 8);
     expect(directRoute.headwayEstimateAvailable, isTrue);
     expect(directRoute.estimatedMinutes, 38);
+    expect(directRoute.durationBreakdownMinutes, directRoute.totalMinutes);
+    expect(directRoute.initialWaitingMinutes, 8);
+    expect(directRide.waitMinutes, 8);
     expect(directRoute.fareForPassenger('Regular'), 14);
     expect(directRoute.fareForPassenger('Student'), 11.25);
     expect(directRoute.totalFare, directRoute.fareForPassenger('Regular'));
@@ -106,8 +111,246 @@ B1,bus
       (step) => step.title.startsWith('Transfer at '),
     );
     expect(transferStep.durationMinutes, 0);
-    expect(transferStep.instructions, contains('not included'));
+    expect(transferStep.instructions, contains('not estimated'));
+    expect(transferRoute.durationBreakdownMinutes, transferRoute.totalMinutes);
+    expect(
+      transferRoute.transferWaitingMinutes,
+      transferRoute.waitingMinutes - transferRoute.initialWaitingMinutes,
+    );
   });
+
+  test('uses only aligned GTFS shapes and falls back to stop markers', () {
+    LocalGtfsPlanner createPlanner(String shapeRows) =>
+        LocalGtfsPlanner.fromCsvTexts(
+          stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+B,Middle,14.5900,120.9900
+C,Destination,14.6000,121.0000
+''',
+          routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,Shaped route
+''',
+          trips: '''
+trip_id,route_id,shape_id
+T1,R1,S1
+''',
+          stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:10:00,07:10:00
+T1,3,C,07:20:00,07:20:00
+''',
+          frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+''',
+          shapes: shapeRows,
+          routeModes: 'route_id,mode\nR1,jeepney\n',
+          fareConfig: _fareConfig,
+        );
+    List<Segment> plan(LocalGtfsPlanner planner) => planner
+        .plan(
+          origin: _place('origin', 'Origin', 14.58, 120.98),
+          destination: _place('destination', 'Destination', 14.60, 121.00),
+          maximumWalkingDistance: 0,
+          departureTime: DateTime(2026, 6, 1, 7),
+          allowedModes: const {'Jeepney'},
+        )
+        .single
+        .legs;
+
+    final validRide = plan(
+      createPlanner('''
+shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+'''),
+    ).single;
+    expect(validRide.geometryIsApproximate, isFalse);
+    expect(validRide.path, [
+      const LatLng(14.58, 120.98),
+      const LatLng(14.59, 120.99),
+      const LatLng(14.6, 121),
+    ]);
+
+    final invalidCoordinatesRide = plan(
+      createPlanner('''
+shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,181.0000
+S1,3,14.6000,121.0000
+'''),
+    ).single;
+    expect(invalidCoordinatesRide.geometryIsApproximate, isTrue);
+    expect(invalidCoordinatesRide.path, [
+      const LatLng(14.58, 120.98),
+      const LatLng(14.6, 121),
+    ]);
+
+    final outOfOrderRide = plan(
+      createPlanner('''
+shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.6000,121.0000
+S1,3,14.5900,120.9900
+'''),
+    ).single;
+    expect(outOfOrderRide.geometryIsApproximate, isTrue);
+    expect(outOfOrderRide.path, [
+      const LatLng(14.58, 120.98),
+      const LatLng(14.6, 121),
+    ]);
+
+    final disconnectedShapeRide = plan(
+      createPlanner('''
+shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5800,121.1000
+S1,3,14.5900,120.9900
+S1,4,14.6000,121.0000
+'''),
+    ).single;
+    expect(disconnectedShapeRide.geometryIsApproximate, isTrue);
+    expect(disconnectedShapeRide.path, [
+      const LatLng(14.58, 120.98),
+      const LatLng(14.6, 121),
+    ]);
+  });
+
+  test('rejects trips with duplicate stop sequences', () {
+    expect(
+      () => LocalGtfsPlanner.fromCsvTexts(
+        stops: 'stop_id,stop_name,stop_lat,stop_lon\nA,A,14.58,120.98\n',
+        routes: 'route_id,route_short_name,route_long_name\nR1,R1,Route\n',
+        trips: 'trip_id,route_id\nT1,R1\n',
+        stopTimes: '''trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,1,A,07:10:00,07:10:00
+''',
+        frequencies: 'trip_id,start_time,end_time,headway_secs,exact_times\n',
+        routeModes: 'route_id,mode\nR1,jeepney\n',
+        fareConfig: _fareConfig,
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'does not choose one of conflicting trip shapes for a shared pattern',
+    () {
+      final planner = LocalGtfsPlanner.fromCsvTexts(
+        stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+B,Middle,14.5900,120.9900
+C,Destination,14.6000,121.0000
+''',
+        routes: 'route_id,route_short_name,route_long_name\nR1,R1,Route\n',
+        trips: '''
+trip_id,route_id,shape_id
+T1,R1,S1
+T2,R1,S2
+''',
+        stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:10:00,07:10:00
+T1,3,C,07:20:00,07:20:00
+T2,1,A,07:00:00,07:00:00
+T2,2,B,07:10:00,07:10:00
+T2,3,C,07:20:00,07:20:00
+''',
+        frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+''',
+        shapes: '''
+shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+S2,1,14.5800,120.9800
+S2,2,14.5902,120.9902
+S2,3,14.6000,121.0000
+''',
+        routeModes: 'route_id,mode\nR1,jeepney\n',
+        fareConfig: _fareConfig,
+      );
+
+      final ride = planner
+          .plan(
+            origin: _place('origin', 'Origin', 14.58, 120.98),
+            destination: _place('destination', 'Destination', 14.60, 121.00),
+            maximumWalkingDistance: 0,
+            departureTime: DateTime(2026, 6, 1, 7),
+            allowedModes: const {'Jeepney'},
+          )
+          .single
+          .legs
+          .single;
+
+      expect(ride.geometryIsApproximate, isTrue);
+      expect(ride.path, [const LatLng(14.58, 120.98), const LatLng(14.6, 121)]);
+    },
+  );
+
+  test(
+    'does not transfer between different stop IDs at nearby coordinates',
+    () {
+      final planner = LocalGtfsPlanner.fromCsvTexts(
+        stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+X1,First stop,14.5900,120.9900
+X2,Nearby different stop,14.5900,120.9900
+B,Destination,14.6000,121.0000
+''',
+        routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,First route
+R2,R2,Second route
+''',
+        trips: '''
+trip_id,route_id
+T1,R1
+T2,R2
+''',
+        stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,X1,07:10:00,07:10:00
+T2,1,X2,07:15:00,07:15:00
+T2,2,B,07:25:00,07:25:00
+''',
+        frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+''',
+        routeModes: '''
+route_id,mode
+R1,jeepney
+R2,bus
+''',
+        fareConfig: _fareConfig,
+      );
+
+      expect(
+        planner.plan(
+          origin: _place('origin', 'Origin', 14.58, 120.98),
+          destination: _place('destination', 'Destination', 14.60, 121.00),
+          maximumWalkingDistance: 0,
+          departureTime: DateTime(2026, 6, 1, 7),
+          allowedModes: const {'Jeepney', 'City bus (PUB)'},
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   test('filters by GTFS calendar and estimates frequency wait time', () {
     final planner = LocalGtfsPlanner.fromCsvTexts(
@@ -228,6 +471,166 @@ R1,jeepney
           .estimatedMinutes,
       20,
     );
+  });
+
+  test('uses requested windows for the shared planner parity fixture', () {
+    final planner = LocalGtfsPlanner.fromCsvTexts(
+      stops: _parityFixture('stops.txt'),
+      routes: _parityFixture('routes.txt'),
+      trips: _parityFixture('trips.txt'),
+      stopTimes: _parityFixture('stop_times.txt'),
+      frequencies: _parityFixture('frequencies.txt'),
+      calendar: _parityFixture('calendar.txt'),
+      routeModes: _parityFixture('route_modes.csv'),
+      fareConfig: _fareConfig,
+    );
+    final origin = _place('origin', 'Origin', 14.58, 120.98);
+    final destination = _place('destination', 'Destination', 14.60, 121.00);
+
+    final frequencyRoutes = planner.plan(
+      origin: origin,
+      destination: destination,
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 6, 1, 7, 30),
+      allowedModes: const {'Jeepney', 'City bus (PUB)'},
+    );
+    final directFrequencyRoute = frequencyRoutes.singleWhere(
+      (route) => route.transfers == 0,
+    );
+    final transferFrequencyRoute = frequencyRoutes.singleWhere(
+      (route) => route.transfers == 1,
+    );
+
+    expect(directFrequencyRoute.initialWaitingMinutes, 7);
+    expect(directFrequencyRoute.ridingMinutes, 22);
+    expect(directFrequencyRoute.totalMinutes, 29);
+    expect(transferFrequencyRoute.initialWaitingMinutes, 5);
+    expect(transferFrequencyRoute.transferWaitingMinutes, 5);
+    expect(transferFrequencyRoute.ridingMinutes, 21);
+    expect(transferFrequencyRoute.totalMinutes, 31);
+
+    final scheduledRoute = planner
+        .plan(
+          origin: origin,
+          destination: destination,
+          maximumWalkingDistance: 0,
+          departureTime: DateTime(2026, 6, 1, 8, 15),
+          allowedModes: const {'Jeepney'},
+        )
+        .single;
+    expect(scheduledRoute.initialWaitingMinutes, 15);
+    expect(scheduledRoute.ridingMinutes, 22);
+    expect(scheduledRoute.totalMinutes, 37);
+
+    final boundaryRoute = planner
+        .plan(
+          origin: origin,
+          destination: destination,
+          maximumWalkingDistance: 0,
+          departureTime: DateTime(2026, 6, 1, 8),
+          allowedModes: const {'Jeepney'},
+        )
+        .single;
+    expect(boundaryRoute.initialWaitingMinutes, 30);
+    expect(boundaryRoute.ridingMinutes, 22);
+    expect(boundaryRoute.totalMinutes, 52);
+
+    expect(
+      planner.plan(
+        origin: origin,
+        destination: destination,
+        maximumWalkingDistance: 0,
+        departureTime: DateTime(2026, 6, 7, 7, 30),
+        allowedModes: const {'Jeepney', 'City bus (PUB)'},
+      ),
+      isEmpty,
+    );
+    expect(
+      planner.plan(
+        origin: origin,
+        destination: destination,
+        maximumWalkingDistance: 0,
+        departureTime: DateTime(2026, 6, 1, 8, 31),
+        allowedModes: const {'Jeepney', 'City bus (PUB)'},
+      ),
+      isEmpty,
+    );
+    for (final outsideDate in [
+      DateTime(2019, 12, 31, 7, 30),
+      DateTime(2036, 1, 1, 7, 30),
+    ]) {
+      expect(
+        planner.plan(
+          origin: origin,
+          destination: destination,
+          maximumWalkingDistance: 0,
+          departureTime: outsideDate,
+          allowedModes: const {'Jeepney', 'City bus (PUB)'},
+        ),
+        isEmpty,
+      );
+    }
+  });
+
+  test('does not estimate service when its calendar is missing', () {
+    final planner = LocalGtfsPlanner.fromCsvTexts(
+      stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+''',
+      routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,Test route
+''',
+      trips: '''
+trip_id,route_id,service_id
+T1,R1,WK
+''',
+      stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+''',
+      frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,09:00:00,600,0
+''',
+      routeModes: '''
+route_id,mode
+R1,jeepney
+''',
+      fareConfig: _fareConfig,
+    );
+
+    expect(
+      planner.plan(
+        origin: _place('origin', 'Origin', 14.58, 120.98),
+        destination: _place('destination', 'Destination', 14.60, 121.00),
+        maximumWalkingDistance: 0,
+        departureTime: DateTime(2026, 6, 1, 7, 30),
+        allowedModes: const {'Jeepney'},
+      ),
+      isEmpty,
+    );
+  });
+
+  test('rejects unsupported MRT and UV Express route modes', () {
+    for (final unsupportedMode in ['mrt3', 'uv_express']) {
+      expect(
+        () => LocalGtfsPlanner.fromCsvTexts(
+          stops: 'stop_id,stop_name,stop_lat,stop_lon\n',
+          routes: 'route_id,route_short_name,route_long_name\n',
+          trips: 'trip_id,route_id\n',
+          stopTimes:
+              'trip_id,stop_sequence,stop_id,arrival_time,departure_time\n',
+          frequencies: 'trip_id,start_time,end_time,headway_secs,exact_times\n',
+          routeModes: 'route_id,mode\nR1,$unsupportedMode\n',
+          fareConfig: _fareConfig,
+        ),
+        throwsFormatException,
+      );
+    }
   });
 
   test('bundled Manila GTFS supports a station-matrix LRT-1 fare', () async {
@@ -373,6 +776,9 @@ Place _place(String id, String name, double latitude, double longitude) =>
       location: LatLng(latitude, longitude),
       transportModes: const [],
     );
+
+String _parityFixture(String filename) =>
+    File('test/fixtures/transit_parity/$filename').readAsStringSync();
 
 const _fareConfig = '''
 {

@@ -763,8 +763,8 @@ J1,jeepney
       (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
     );
     expect(selectedRoute.dataSource, 'Sakay.ph / DOTC GTFS (2013–2015)');
-    expect(selectedRoute.geometry?.first, origin.location);
-    expect(selectedRoute.geometry?.last, destination.location);
+    expect(selectedRoute.geometry?.first, selectedRoute.legs.first.path.first);
+    expect(selectedRoute.geometry?.last, selectedRoute.legs.last.path.last);
     expect(
       selectedRoute.legs
           .where((leg) => leg.transportMode != 'Walk')
@@ -775,7 +775,10 @@ J1,jeepney
     state.swapLocations();
     expect(state.originPlace, destination);
     expect(state.destinationPlace, origin);
-    expect(state.selectedRoute.geometry?.first, destination.location);
+    expect(
+      state.selectedRoute.geometry?.first,
+      state.selectedRoute.legs.first.path.first,
+    );
   });
 
   testWidgets('selected route and passenger fare stay synchronized', (

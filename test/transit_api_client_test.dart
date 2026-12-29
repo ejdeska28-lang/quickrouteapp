@@ -40,6 +40,8 @@ void main() {
                     'stop_count': 2,
                     'estimated_minutes': 20,
                     'wait_minutes': 5,
+                    'geometry': null,
+                    'geometry_source': 'unavailable',
                     'fare_quote': {
                       'fares_by_passenger': {
                         'regular': 19.0,
@@ -85,6 +87,8 @@ void main() {
     expect(plan.routes.single.rides.single.route.mode, TransitMode.lrt1);
     expect(plan.routes.single.rides.single.estimatedMinutes, 20);
     expect(plan.routes.single.rides.single.waitMinutes, 5);
+    expect(plan.routes.single.rides.single.geometry, isNull);
+    expect(plan.routes.single.rides.single.geometryIsApproximate, isTrue);
     expect(
       plan.routes.single.rides.single.fareQuote?.faresByPassenger['regular'],
       19,

@@ -22,6 +22,8 @@ class LocalGtfsPlanner {
     : _patternsByStop = _indexPatterns(patterns);
 
   static const dataSource = 'Sakay.ph / DOTC GTFS (2013–2015)';
+  static const _maximumShapeStopDistanceMeters = 200.0;
+  static const _maximumShapeSegmentDistanceMeters = 5000.0;
   static const maximumSnapDistanceMeters = int.fromEnvironment(
     'QUICKROUTE_MAX_SNAP_DISTANCE_METERS',
     defaultValue: 1000,
@@ -144,34 +146,40 @@ class LocalGtfsPlanner {
     }
 
     final shapeRowsById = <String, List<(int, LatLng)>>{};
+    final invalidShapeIds = <String>{};
     if (shapes.trim().isNotEmpty) {
       for (final row in _csvRecords(shapes, 'shapes.txt')) {
         final shapeId = _required(row, 'shape_id', 'shapes.txt');
-        final sequence = _integer(row, 'shape_pt_sequence', 'shapes.txt');
-        final latitude = _decimal(row, 'shape_pt_lat', 'shapes.txt');
-        final longitude = _decimal(row, 'shape_pt_lon', 'shapes.txt');
-        if (latitude < -90 ||
-            latitude > 90 ||
-            longitude < -180 ||
-            longitude > 180) {
-          throw const FormatException(
-            'GTFS shape coordinates are out of range.',
-          );
+        try {
+          final sequence = _integer(row, 'shape_pt_sequence', 'shapes.txt');
+          final latitude = _decimal(row, 'shape_pt_lat', 'shapes.txt');
+          final longitude = _decimal(row, 'shape_pt_lon', 'shapes.txt');
+          if (latitude < -90 ||
+              latitude > 90 ||
+              longitude < -180 ||
+              longitude > 180) {
+            invalidShapeIds.add(shapeId);
+            continue;
+          }
+          shapeRowsById.putIfAbsent(shapeId, () => []).add((
+            sequence,
+            LatLng(latitude, longitude),
+          ));
+        } on FormatException {
+          invalidShapeIds.add(shapeId);
         }
-        shapeRowsById.putIfAbsent(shapeId, () => []).add((
-          sequence,
-          LatLng(latitude, longitude),
-        ));
       }
     }
-    final shapePointsById = {
-      for (final entry in shapeRowsById.entries)
-        entry.key: [
-          for (final point
-              in (entry.value..sort((a, b) => a.$1.compareTo(b.$1))))
-            point.$2,
-        ],
-    };
+    final shapePointsById = <String, List<LatLng>>{};
+    for (final entry in shapeRowsById.entries) {
+      final points = entry.value..sort((a, b) => a.$1.compareTo(b.$1));
+      if (invalidShapeIds.contains(entry.key) ||
+          points.length < 2 ||
+          points.map((point) => point.$1).toSet().length != points.length) {
+        continue;
+      }
+      shapePointsById[entry.key] = [for (final point in points) point.$2];
+    }
 
     final serviceCalendars = <String, _ServiceCalendar>{};
     if (calendar.trim().isNotEmpty) {
@@ -268,6 +276,12 @@ class LocalGtfsPlanner {
     for (final entry in stopTimesByTrip.entries) {
       final tripTimes = entry.value
         ..sort((a, b) => a.sequence.compareTo(b.sequence));
+      if (tripTimes.map((value) => value.sequence).toSet().length !=
+          tripTimes.length) {
+        throw FormatException(
+          'GTFS trip "${entry.key}" has duplicate stop_sequence values.',
+        );
+      }
       if (tripTimes.length < 2) continue;
       final stopIds = tripTimes.map((value) => value.stopId).toList();
       final route = routeByTrip[entry.key]!;
@@ -482,7 +496,6 @@ class LocalGtfsPlanner {
     final walkingMeters =
         itinerary.accessWalkMeters + itinerary.egressWalkMeters;
     var waitingMinutes = 0;
-    var ridingMinutes = 0;
     var rideDepartureTime = departureTime;
     var headwayAvailable = true;
     final routeFares = <String, double>{
@@ -528,7 +541,6 @@ class LocalGtfsPlanner {
       } else {
         waitingMinutes += wait;
       }
-      ridingMinutes += rideMinutes;
       rideDepartureTime = rideDepartureTime.add(
         Duration(minutes: rideMinutes + (wait ?? 0)),
       );
@@ -548,10 +560,7 @@ class LocalGtfsPlanner {
       }
       final mode = pattern.route.mode;
       final shortName = pattern.route.shortName;
-      final shapeGeometry = pattern.geometryForInterval(
-        stops.first.location,
-        stops.last.location,
-      );
+      final shapeGeometry = pattern.geometryForInterval(stops);
       final routeDescription = shortName.isEmpty
           ? pattern.route.longName
           : '$shortName · ${pattern.route.longName}';
@@ -562,12 +571,14 @@ class LocalGtfsPlanner {
           destination: stops.last.name,
           direction: '$mode route $shortName',
           estimatedMinutes: rideMinutes,
+          waitMinutes: wait,
           fare: regularFare,
           fareQuote: quote,
           stops: stops.length - 1,
           originPlace: _place(stops.first, mode),
           destinationPlace: _place(stops.last, mode),
-          geometry: shapeGeometry ?? [for (final stop in stops) stop.location],
+          geometry:
+              shapeGeometry ?? [stops.first.location, stops.last.location],
           geometryIsApproximate: shapeGeometry == null,
           intermediateStops: [
             for (final stop in stops.skip(1).take(stops.length - 2))
@@ -593,8 +604,7 @@ class LocalGtfsPlanner {
     }
     if (segments.isEmpty) return null;
 
-    final walkingMinutes = (walkingMeters / 75).ceil();
-    final tripMinutes = walkingMinutes + ridingMinutes + waitingMinutes;
+    final tripMinutes = totalRouteDurationMinutes(segments);
     final signature = itinerary.rides
         .map(
           (ride) =>
@@ -849,7 +859,7 @@ class _RoutePattern {
   final List<_GtfsTripPattern> trips = [];
   final Map<String, List<int>> _indicesByStop;
   final Map<int, List<_GtfsTripPattern>> _activeTripCache = {};
-  final Map<(int, int, int), int> _durationCache = {};
+  final Map<(int, int, int, int), int> _durationCache = {};
   final Map<(int, int), double> _distanceCache = {};
   static const _maximumCachedIntervals = 256;
 
@@ -865,8 +875,10 @@ class _RoutePattern {
       () => [
         for (final trip in trips)
           if (trip.serviceId == null ||
-              serviceCalendars.isEmpty ||
-              serviceCalendars[trip.serviceId]?.runsOn(departureTime) == true)
+              serviceCalendars[trip.serviceId]?.matchesEstimateDate(
+                    departureTime,
+                  ) ==
+                  true)
             trip,
       ],
     );
@@ -876,26 +888,28 @@ class _RoutePattern {
       _activeTripsAt(departureTime).isNotEmpty;
 
   bool hasServiceAt(DateTime departureTime, int boardingIndex) {
+    return _eligibleTripsAt(departureTime, boardingIndex).isNotEmpty;
+  }
+
+  List<_GtfsTripPattern> _eligibleTripsAt(
+    DateTime departureTime,
+    int boardingIndex,
+  ) {
+    if (boardingIndex < 0) return const [];
     final serviceSeconds =
         departureTime.hour * 3600 +
         departureTime.minute * 60 +
         departureTime.second;
+    final eligibleTrips = <_GtfsTripPattern>[];
     for (final trip in _activeTripsAt(departureTime)) {
+      if (boardingIndex >= trip.times.length) continue;
       final frequencies = _frequenciesAt(trip, boardingIndex);
-      if (frequencies.isNotEmpty) {
-        if (frequencies.any(
-          (frequency) => frequency.includes(serviceSeconds),
-        )) {
-          return true;
-        }
-        continue;
-      }
-      if (boardingIndex >= trip.times.length ||
-          trip.times[boardingIndex].departureSeconds >= serviceSeconds) {
-        return true;
-      }
+      final isAvailable = frequencies.isEmpty
+          ? trip.times[boardingIndex].departureSeconds >= serviceSeconds
+          : frequencies.any((frequency) => frequency.includes(serviceSeconds));
+      if (isAvailable) eligibleTrips.add(trip);
     }
-    return false;
+    return eligibleTrips;
   }
 
   List<_GtfsFrequency> _frequenciesAt(
@@ -920,14 +934,61 @@ class _RoutePattern {
     ];
   }
 
-  List<LatLng>? geometryForInterval(LatLng boarding, LatLng alighting) {
-    for (final trip in trips) {
-      final shapeId = trip.shapeId;
-      final shape = shapeId == null ? null : shapePointsById[shapeId];
-      if (shape == null || shape.length < 2) continue;
-      return _sliceShape(shape, boarding, alighting);
+  List<LatLng>? geometryForInterval(List<_GtfsStop> rideStops) {
+    final referencedShapeIds = trips
+        .map((trip) => trip.shapeId)
+        .whereType<String>()
+        .toSet();
+    if (referencedShapeIds.length != 1 || rideStops.length < 2) return null;
+    final shape = shapePointsById[referencedShapeIds.single];
+    if (shape == null || shape.length < 2) return null;
+    for (var index = 1; index < shape.length; index++) {
+      if (const Distance().as(
+            LengthUnit.Meter,
+            shape[index - 1],
+            shape[index],
+          ) >
+          LocalGtfsPlanner._maximumShapeSegmentDistanceMeters) {
+        return null;
+      }
     }
-    return null;
+
+    final matchedPoints = <({int index, double distance})>[];
+    for (final stop in rideStops) {
+      var closestIndex = 0;
+      var closestDistance = double.infinity;
+      for (var index = 0; index < shape.length; index++) {
+        final distance = const Distance().as(
+          LengthUnit.Meter,
+          stop.location,
+          shape[index],
+        );
+        if (distance < closestDistance) {
+          closestIndex = index;
+          closestDistance = distance;
+        }
+      }
+      if (closestDistance > LocalGtfsPlanner._maximumShapeStopDistanceMeters) {
+        return null;
+      }
+      matchedPoints.add((index: closestIndex, distance: closestDistance));
+    }
+
+    final indices = matchedPoints.map((point) => point.index).toList();
+    var ascending = true;
+    var descending = true;
+    for (var index = 1; index < indices.length; index++) {
+      if (indices[index] < indices[index - 1]) ascending = false;
+      if (indices[index] > indices[index - 1]) descending = false;
+    }
+    if (!ascending && !descending) return null;
+
+    final first = math.min(indices.first, indices.last);
+    final last = math.max(indices.first, indices.last);
+    if (first == last) return null;
+    final points = shape.sublist(first, last + 1);
+    if (descending) return List.unmodifiable(points.reversed);
+    return List.unmodifiable(points);
   }
 
   int? waitingMinutesAt(DateTime departureTime, int boardingIndex) {
@@ -935,8 +996,9 @@ class _RoutePattern {
         departureTime.hour * 3600 +
         departureTime.minute * 60 +
         departureTime.second;
+    final eligibleTrips = _eligibleTripsAt(departureTime, boardingIndex);
     final headways = [
-      for (final trip in _activeTripsAt(departureTime))
+      for (final trip in eligibleTrips)
         for (final frequency in _frequenciesAt(trip, boardingIndex))
           if (frequency.includes(serviceSeconds)) frequency.headwaySeconds,
     ];
@@ -947,7 +1009,7 @@ class _RoutePattern {
           .ceil();
     }
     final departures = [
-      for (final trip in _activeTripsAt(departureTime))
+      for (final trip in eligibleTrips)
         if (boardingIndex < trip.times.length &&
             trip.times[boardingIndex].departureSeconds >= serviceSeconds)
           trip.times[boardingIndex].departureSeconds,
@@ -964,11 +1026,15 @@ class _RoutePattern {
         departureTime.year * 10000 +
         departureTime.month * 100 +
         departureTime.day;
-    final key = (startIndex, endIndex, dateKey);
+    final serviceSeconds =
+        departureTime.hour * 3600 +
+        departureTime.minute * 60 +
+        departureTime.second;
+    final key = (startIndex, endIndex, dateKey, serviceSeconds);
     final cached = _durationCache[key];
     if (cached != null) return cached;
     final durations = <int>[];
-    for (final trip in _activeTripsAt(departureTime)) {
+    for (final trip in _eligibleTripsAt(departureTime, startIndex)) {
       if (endIndex >= trip.times.length) continue;
       final seconds =
           trip.times[endIndex].arrivalSeconds -
@@ -1031,7 +1097,7 @@ class _ServiceCalendar {
   final DateTime startDate;
   final DateTime endDate;
 
-  bool runsOn(DateTime date) =>
+  bool matchesEstimateDate(DateTime date) =>
       !date.isBefore(startDate) &&
       !date.isAfter(endDate) &&
       weekdays[date.weekday - 1];
@@ -1088,53 +1154,6 @@ class _RideSlice {
   final _RoutePattern pattern;
   final int boardingIndex;
   final int alightingIndex;
-}
-
-List<LatLng> _sliceShape(
-  List<LatLng> shape,
-  LatLng boarding,
-  LatLng alighting,
-) {
-  int closestIndex(LatLng target) {
-    var closest = 0;
-    var distance = double.infinity;
-    for (var index = 0; index < shape.length; index++) {
-      final candidate = const Distance().as(
-        LengthUnit.Meter,
-        target,
-        shape[index],
-      );
-      if (candidate < distance) {
-        closest = index;
-        distance = candidate;
-      }
-    }
-    return closest;
-  }
-
-  final boardingIndex = closestIndex(boarding);
-  final alightingIndex = closestIndex(alighting);
-  final first = math.min(boardingIndex, alightingIndex);
-  final last = math.max(boardingIndex, alightingIndex);
-  final points = shape.sublist(first, last + 1);
-  if (boardingIndex > alightingIndex) {
-    return _withShapeEndpoints(points.reversed.toList(), boarding, alighting);
-  }
-  return _withShapeEndpoints(points, boarding, alighting);
-}
-
-List<LatLng> _withShapeEndpoints(
-  List<LatLng> points,
-  LatLng boarding,
-  LatLng alighting,
-) {
-  if (const Distance().as(LengthUnit.Meter, boarding, points.first) > 5) {
-    points.insert(0, boarding);
-  }
-  if (const Distance().as(LengthUnit.Meter, alighting, points.last) > 5) {
-    points.add(alighting);
-  }
-  return points.length > 1 ? points : [boarding, alighting];
 }
 
 class _Itinerary {

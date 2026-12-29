@@ -91,6 +91,32 @@ void main() {
     );
     firstState.selectRoute(route);
     await firstState.toggleSavedRoute(route);
+    final waitRoute = RouteOption(
+      id: 'saved-wait-route',
+      label: 'Test',
+      title: 'Jeepney',
+      legs: const [
+        Segment(
+          transportMode: 'Jeepney',
+          origin: 'Origin stop',
+          destination: 'Destination stop',
+          direction: 'Test route',
+          estimatedMinutes: 10,
+          waitMinutes: 3,
+          fare: 12,
+        ),
+      ],
+      estimatedMinutes: 13,
+      totalFare: 12,
+      transfers: 0,
+      walkingDistance: 0,
+      isRecommended: false,
+      originPlace: origin,
+      destinationPlace: destination,
+      departureTime: DateTime(2026, 6, 1, 8),
+      waitingMinutes: 3,
+    );
+    await firstState.toggleSavedRoute(waitRoute);
     firstState.startNavigation();
     firstState.finishNavigation();
     await tester.pumpAndSettle();
@@ -105,6 +131,11 @@ void main() {
 
     expect(restoredState.savedRoutes, isNotEmpty);
     expect(restoredState.savedRoutes.first.id, route.id);
+    final restoredWaitRoute = restoredState.savedRoutes.singleWhere(
+      (savedRoute) => savedRoute.id == waitRoute.id,
+    );
+    expect(restoredWaitRoute.legs.single.waitMinutes, 3);
+    expect(restoredWaitRoute.durationBreakdownMinutes, 13);
     expect(
       restoredState.savedAtForRoute(restoredState.savedRoutes.first),
       isNotNull,

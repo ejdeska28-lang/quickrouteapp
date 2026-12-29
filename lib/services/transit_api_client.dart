@@ -182,6 +182,8 @@ class TransitApiRoute {
     required this.transfers,
     required this.estimatedMinutes,
     required this.walkingDistanceMeters,
+    this.accessWalkingDistanceMeters,
+    this.egressWalkingDistanceMeters,
     required this.totalFare,
     required this.faresByPassenger,
     required this.rides,
@@ -192,6 +194,8 @@ class TransitApiRoute {
   final int transfers;
   final int? estimatedMinutes;
   final int walkingDistanceMeters;
+  final int? accessWalkingDistanceMeters;
+  final int? egressWalkingDistanceMeters;
   final double? totalFare;
   final Map<String, double> faresByPassenger;
   final List<TransitRide> rides;
@@ -231,6 +235,19 @@ class TransitApiRoute {
         'Route response has an invalid walking_distance_meters value.',
       );
     }
+    final accessWalkingValue = json['access_walking_distance_meters'];
+    final egressWalkingValue = json['egress_walking_distance_meters'];
+    if ((accessWalkingValue == null) != (egressWalkingValue == null) ||
+        (accessWalkingValue != null &&
+            (accessWalkingValue is! int ||
+                accessWalkingValue < 0 ||
+                egressWalkingValue is! int ||
+                egressWalkingValue < 0 ||
+                accessWalkingValue + egressWalkingValue != walkingValue))) {
+      throw const FormatException(
+        'Route response has invalid access or egress walking distances.',
+      );
+    }
     final totalValue = json['total_fare'];
     if (totalValue != null && (totalValue is! num || !totalValue.isFinite)) {
       throw const FormatException('Route response has an invalid fare.');
@@ -241,6 +258,8 @@ class TransitApiRoute {
       transfers: _intField(json, 'transfers'),
       estimatedMinutes: estimatedValue as int?,
       walkingDistanceMeters: walkingValue,
+      accessWalkingDistanceMeters: accessWalkingValue as int?,
+      egressWalkingDistanceMeters: egressWalkingValue as int?,
       totalFare: totalValue == null ? null : (totalValue as num).toDouble(),
       faresByPassenger: Map.unmodifiable(fares),
       rides: List.unmodifiable(
@@ -345,7 +364,7 @@ class TransitPlanner {
     required LatLng origin,
     required LatLng destination,
     DateTime? departureTime,
-    int maxResults = 5,
+    int maxResults = 10,
   }) async {
     if (maxResults < 1 || maxResults > 10) {
       throw ArgumentError.value(

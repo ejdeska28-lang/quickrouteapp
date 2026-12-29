@@ -2,9 +2,15 @@ import 'package:latlong2/latlong.dart';
 import 'package:quickroute/services/osrm_routing_service.dart';
 
 class FakeRouteGeometryService implements RouteGeometryService {
-  FakeRouteGeometryService({this.failureMessage});
+  FakeRouteGeometryService({
+    this.failureMessage,
+    this.distanceMeters = 100,
+    this.durationSeconds = 60,
+  });
 
   final String? failureMessage;
+  final double distanceMeters;
+  final double durationSeconds;
   final profiles = <OsrmProfile>[];
 
   @override
@@ -19,8 +25,8 @@ class FakeRouteGeometryService implements RouteGeometryService {
     }
     return OsrmRouteResult(
       geometry: [origin, destination],
-      distanceMeters: 100,
-      durationSeconds: 60,
+      distanceMeters: distanceMeters,
+      durationSeconds: durationSeconds,
     );
   }
 }

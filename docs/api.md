@@ -42,10 +42,20 @@ when no schedule estimate is available. Route duration sums access/egress
 walking estimates, ride durations, and scheduled/headway waits; transfer walking
 and connection slack are not included. `calendar.txt`, `stop_times.txt`, and
 `frequencies.txt` provide service-day validity and time estimates; they are
-historical data, not live operations.
+historical data, not live operations. The feed's calendar dates were extended
+during preparation and do not confirm that a route currently operates.
+`estimate_disclaimer` explicitly labels routes as historical estimates and
+states that current operation is unconfirmed. Official operating-hour
+references, where available, are not live departures or service-status data.
 `walking_distance_meters` is the straight-line distance from each endpoint to
 its snapped stop, summed as an access/egress estimate; it is not pedestrian
 route geometry.
+Each leg also has `geometry` and `geometry_source`. `geometry` is `null` and
+the source is `unavailable` unless the trip pattern has one unambiguous GTFS
+shape whose ordered stop matches are within 200 metres and whose consecutive
+shape points are no more than 5 kilometres apart. A usable shape is returned
+as `gtfs_shape`; clients must not turn stop coordinates into a transit
+polyline when geometry is unavailable.
 
 Errors use:
 

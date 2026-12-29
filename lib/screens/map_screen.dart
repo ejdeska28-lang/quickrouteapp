@@ -285,19 +285,18 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
 
   List<LatLng> get _routePoints => _tripState.selectedRouteGeometry;
 
+  List<LatLng> get _transitStopLocations => _routeLegs
+      .where((leg) => leg.transportMode != 'Walk')
+      .expand(
+        (leg) => [leg.originPlace?.location, leg.destinationPlace?.location],
+      )
+      .whereType<LatLng>()
+      .toSet()
+      .toList();
+
   List<Polyline> get _routePolylines {
     final selectedLegIndex = _tripState.selectedLegIndex;
     final polylines = <Polyline>[];
-    if (_tripState.hasPlannedTrip && !_tripState.hasActiveTrip) {
-      polylines.add(
-        Polyline(
-          points: [_pinA, _pinB],
-          strokeWidth: 3,
-          color: const Color(0xFF7A1226).withValues(alpha: 0.75),
-          pattern: StrokePattern.dashed(segments: [10, 6]),
-        ),
-      );
-    }
     for (final route in _tripState.routes) {
       if (route.id == _tripState.selectedRoute.id ||
           route.geometry == null ||
@@ -367,6 +366,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     var nearestDistance = 70.0;
     for (final route in _tripState.routes) {
       if (route.id == _tripState.selectedRoute.id) continue;
+      if (route.legs.any((leg) => leg.geometryIsApproximate)) continue;
       final geometry = route.geometry;
       if (geometry == null || geometry.length < 2) continue;
       for (var index = 0; index < geometry.length - 1; index++) {
@@ -472,6 +472,14 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   }
 
   List<ml.CircleOptions> get _cartoCircles => [
+    for (final point in _transitStopLocations)
+      mapCircle(
+        point: point,
+        radius: 5,
+        color: '#FFFFFF',
+        strokeColor: '#7A1226',
+        strokeWidth: 2,
+      ),
     for (final place
         in _routeLegs.expand((leg) => leg.intermediateStops).toSet())
       mapCircle(
@@ -1074,6 +1082,8 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               markers: widget.pinMode
                   ? const []
                   : [
+                      for (final point in _transitStopLocations)
+                        _stationMarker(point, null),
                       for (final place
                           in _routeLegs
                               .expand((leg) => leg.intermediateStops)

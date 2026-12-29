@@ -5,7 +5,7 @@ import 'package:latlong2/latlong.dart';
 import 'place_repository.dart';
 import 'transit_fare_rules.dart';
 
-enum RouteStepKind { walking, boarding, riding, transfer, alighting }
+enum RouteStepKind { walking, waiting, boarding, riding, transfer, alighting }
 
 class RouteStep {
   const RouteStep({
@@ -42,6 +42,7 @@ class Segment {
     this.intermediateStops = const [],
     this.fareQuote,
     this.geometryIsApproximate = false,
+    this.waitMinutes,
     String? routeName,
     String? startName,
     String? endName,
@@ -68,6 +69,7 @@ class Segment {
   final List<Place> intermediateStops;
   final FareQuote? fareQuote;
   final bool geometryIsApproximate;
+  final int? waitMinutes;
   final String routeName;
   final String startName;
   final String endName;
@@ -109,6 +111,7 @@ class Segment {
     int? distanceMeters,
     bool? geometryIsApproximate,
     bool? durationAvailable,
+    int? waitMinutes,
   }) => Segment(
     transportMode: transportMode,
     origin: origin,
@@ -129,12 +132,21 @@ class Segment {
     instructions: _instructions,
     fareQuote: fareQuote,
     geometryIsApproximate: geometryIsApproximate ?? this.geometryIsApproximate,
+    waitMinutes: waitMinutes ?? this.waitMinutes,
     durationAvailable: durationAvailable ?? this.durationAvailable,
     fareAvailable: fareAvailable,
   );
 }
 
 typedef TransportLeg = Segment;
+
+int totalRouteDurationMinutes(Iterable<Segment> segments) => segments.fold(
+  0,
+  (total, segment) =>
+      total +
+      segment.durationMinutes +
+      (segment.transportMode == 'Walk' ? 0 : segment.waitMinutes ?? 0),
+);
 
 class RouteOption {
   const RouteOption({
@@ -180,6 +192,31 @@ class RouteOption {
   final bool durationAvailable;
 
   int get totalMinutes => estimatedMinutes;
+  int get durationBreakdownMinutes => totalRouteDurationMinutes(legs);
+  int get walkingMinutes => legs
+      .where((leg) => leg.transportMode == 'Walk')
+      .fold(0, (total, leg) => total + leg.durationMinutes);
+  int get ridingMinutes => legs
+      .where((leg) => leg.transportMode != 'Walk')
+      .fold(0, (total, leg) => total + leg.durationMinutes);
+  int get initialWaitingMinutes {
+    for (final leg in legs) {
+      if (leg.transportMode != 'Walk') return leg.waitMinutes ?? 0;
+    }
+    return 0;
+  }
+
+  int get transferWaitingMinutes {
+    var transitLegCount = 0;
+    var total = 0;
+    for (final leg in legs) {
+      if (leg.transportMode == 'Walk') continue;
+      if (transitLegCount > 0) total += leg.waitMinutes ?? 0;
+      transitLegCount++;
+    }
+    return total;
+  }
+
   int get walkMeters => walkingDistance;
   List<Segment> get segments => legs;
   List<LatLng> get path =>
@@ -210,6 +247,7 @@ class RouteOption {
 
   List<RouteStep> get steps {
     final result = <RouteStep>[];
+    var transitLegCount = 0;
     for (var index = 0; index < legs.length; index++) {
       final segment = legs[index];
       final nextSegment = index + 1 < legs.length ? legs[index + 1] : null;
@@ -228,6 +266,23 @@ class RouteOption {
         );
         continue;
       }
+      if (segment.waitMinutes case final wait? when wait > 0) {
+        final isTransferWait = transitLegCount > 0;
+        result.add(
+          RouteStep(
+            kind: RouteStepKind.waiting,
+            segmentIndex: index,
+            title: isTransferWait
+                ? 'Wait to transfer to ${segment.transportMode}'
+                : 'Wait to board ${segment.transportMode}',
+            instructions: isTransferWait
+                ? 'Estimated wait after changing routes.'
+                : 'Estimated wait before the first ride.',
+            durationMinutes: wait,
+          ),
+        );
+      }
+      transitLegCount++;
       result
         ..add(
           RouteStep(
@@ -265,8 +320,9 @@ class RouteOption {
             segmentIndex: index,
             title: 'Transfer at ${segment.endName}',
             instructions:
-                'Board ${nextSegment.transportMode}. Transfer time is not '
-                'included in the trip estimate.',
+                'Board ${nextSegment.transportMode}. '
+                'Estimated waiting is shown separately; additional transfer '
+                'walking or station time is not estimated.',
             durationMinutes: 0,
           ),
         );

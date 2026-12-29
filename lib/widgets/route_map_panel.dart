@@ -172,9 +172,14 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
               final geometry = entry.value.geometry;
               if (geometry == null || geometry.length < 2) continue;
               for (final marker in [
-                (point: geometry.first, icon: Icons.login, label: 'Board'),
                 (
-                  point: geometry.last,
+                  point: entry.value.originPlace?.location ?? geometry.first,
+                  icon: Icons.login,
+                  label: 'Board',
+                ),
+                (
+                  point:
+                      entry.value.destinationPlace?.location ?? geometry.last,
                   icon: Icons.exit_to_app,
                   label: 'Alight',
                 ),
@@ -249,9 +254,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
     final path =
         routePoints ??
         legs?.expand((leg) => leg.geometry ?? const <LatLng>[]).toList() ??
-        (origin != null && destination != null
-            ? [origin!, destination!]
-            : <LatLng>[]);
+        const <LatLng>[];
     final ridingLegs = legs
         ?.asMap()
         .entries
@@ -391,14 +394,15 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                       leg.geometry != null &&
                       leg.geometry!.length > 1) ...[
                     mapCircle(
-                      point: leg.geometry!.first,
+                      point: leg.originPlace?.location ?? leg.geometry!.first,
                       radius: 5,
                       color: '#FFFFFF',
                       strokeColor: '#35252A',
                       strokeWidth: 2,
                     ),
                     mapCircle(
-                      point: leg.geometry!.last,
+                      point:
+                          leg.destinationPlace?.location ?? leg.geometry!.last,
                       radius: 5,
                       color: '#35252A',
                       strokeColor: '#FFFFFF',
@@ -501,18 +505,6 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                     pattern: _ridePattern(entry.value),
                   ),
                 ],
-            ],
-          )
-        else if (origin != null && destination != null)
-          PolylineLayer(
-            polylines: [
-              Polyline(points: path, strokeWidth: 9, color: Colors.white),
-              Polyline(
-                points: path,
-                strokeWidth: 5,
-                color: const Color(0xFF7A1226),
-                pattern: const StrokePattern.solid(),
-              ),
             ],
           ),
         if (walkingLegs != null)
