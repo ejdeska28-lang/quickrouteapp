@@ -12,7 +12,7 @@
         "publication_date": null,
         "access_date": "2026-12-29",
         "schedule_status": "official_schedule_image_effective_date_known",
-        "notes": "The official operating-hours page currently publishes an image labeled effective 2025-03-26. It gives first/last train departures from the line terminals, not station-specific times for the Manila stops. This JSON is a reference record only; neither planner reads it or applies these times as service cutoffs."
+        "notes": "The official operating-hours page currently publishes an image labeled effective 2025-03-26. It gives first/last train departures from the line terminals. User-provided station signage photos shared 2026-12-29 add an undated Abad Santos reference below. This JSON is a reference record only; neither planner reads it or applies these times as service cutoffs."
       },
       "station_order_south_to_north": [
         "Vito Cruz LRT",
@@ -53,6 +53,21 @@
             "weekend_and_holidays": "21:45"
           }
         }
+      },
+      "observed_station_signage": {
+        "station": "Abad Santos",
+        "direction": "southbound (toward Dr. Santos)",
+        "source": "User-provided photograph of LRMC station signage, shared 2026-12-29; user reports it was taken recently.",
+        "effective_date": null,
+        "opening": {
+          "weekday": "04:30",
+          "weekend_and_holidays": "05:00"
+        },
+        "closing": {
+          "weekday": "22:58",
+          "weekend_and_holidays": "21:58"
+        },
+        "notes": "No effective date is visible. The posted opening and closing times are a station reference, not a train timetable, headway, or live service status."
       }
     },
     "lrt2": {

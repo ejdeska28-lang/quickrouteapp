@@ -203,9 +203,8 @@ class TransitFareRules {
   String? _fareNote(Map<String, dynamic> rule) {
     final note = _string(rule['note']);
     final discountNote = _string(rule['discount_note']);
-    if (note == null) return discountNote;
-    if (discountNote == null) return note;
-    return '$note $discountNote';
+    final signageNote = _string(rule['signage_note']);
+    return [note, discountNote, signageNote].whereType<String>().join(' ');
   }
 
   String? _combineNotes(String? first, String? second) {

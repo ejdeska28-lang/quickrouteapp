@@ -43,6 +43,13 @@ does not guarantee that its information remains current after that date.
   in [service_schedules.json](reference/service_schedules.json). That file is
   reference metadata only and is not read by either planner. These terminal
   departures therefore do not currently constrain route availability.
+- **Station-signage reference:** A user-provided photo shared 2026-12-29
+  (reported recently taken) shows Abad Santos station, southbound, opening at
+  04:30 weekdays / 05:00 weekends and holidays, and closing at 22:58 / 21:58.
+  No effective date is visible. The photo also shows station closing times for
+  other stations; only the clearly identified Abad Santos hours are recorded
+  here. Treat these as posted reference hours, not train departures or live
+  service status.
 - **Route coverage reference:** [LRMC Train Route](https://lrmc.ph/our-business-featured/train-route/)
   publishes a graphical route map, not a GTFS feed.
 

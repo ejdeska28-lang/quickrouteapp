@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../../core/app_config.dart';
 import '../../core/map_config.dart';
 import '../../core/trip_state.dart';
+import '../../data/lrt1_service_hours_reference.dart';
 import '../../data/mock_places.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
 
@@ -813,7 +814,53 @@ class RouteDetailView extends StatelessWidget {
         StepList(state: state),
         const SizedBox(height: 8),
         _FareBasisFootnote(route: route),
+        _Lrt1ServiceHoursReference(route: route),
       ],
+    );
+  }
+}
+
+class _Lrt1ServiceHoursReference extends StatelessWidget {
+  const _Lrt1ServiceHoursReference({required this.route});
+
+  static final Future<Lrt1ServiceHoursReference> _reference =
+      Lrt1ServiceHoursReference.loadFromAssets();
+
+  final DemoRoute route;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!route.legs.any((leg) => leg.transportMode == 'LRT-1')) {
+      return const SizedBox.shrink();
+    }
+
+    return FutureBuilder<Lrt1ServiceHoursReference>(
+      future: _reference,
+      builder: (context, snapshot) => ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const Text('LRT-1 service hours reference'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                snapshot.hasError
+                    ? 'Could not load LRT-1 service-hours reference: '
+                          '${snapshot.error}'
+                    : snapshot.hasData
+                    ? snapshot.data!.displayText
+                    : 'Loading LRT-1 service-hours reference…',
+                style: const TextStyle(
+                  color: Color(0xFF5C4C46),
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

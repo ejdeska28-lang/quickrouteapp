@@ -143,7 +143,8 @@
         "note": "The discounted matrices are DERIVED, not copied from a poster: stored value = regular / 2 exactly; single journey = regular / 2 rounded up to a whole peso (same as LRT-2). The only published check is the PhilSTAR/Top Gear report of a P10 minimum and P28 end-to-end discounted single journey fare (P55 / 2 = 27.5, rounded up). Replace with the official LRT-1 discounted matrices if LRMC publishes them."
       },
       "source": "LRMC 'New LRT-1 Stored Value Fare Matrix' and 'New LRT-1 Single Journey Fare Matrix', both effective April 2, 2025 (supplied as images); 50% discount rule supplied by the project owner and confirmed by news reports of the 2025 discount.",
-      "note": "Only the 12 stations that are in the Manila feed (Vito Cruz to R. Papa) are stored: a 12x12 corner of the official 25x25 matrix, read from enlarged crops of the posters. Rows = origin, columns = destination. The single journey diagonal is null; the stored value diagonal (P16) is the minimum fare. Baclaran to Gil Puyat and Monumento to Fernando Poe Jr. are outside the Manila feed and not stored."
+      "note": "Only the 12 stations that are in the Manila feed (Vito Cruz to R. Papa) are stored: a 12x12 corner of the official 25x25 matrix, read from enlarged crops of the posters. Rows = origin, columns = destination. The single journey diagonal is null; the stored value diagonal (P16) is the minimum fare. Baclaran to Gil Puyat and Monumento to Fernando Poe Jr. are outside the Manila feed and not stored.",
+      "signage_note": "User-provided LRMC booth signage photo shared 2026-12-29 (reported recently) shows a ₱16 same-station/Beep-loading base fare and says a physical ID is required for the single-journey student, PWD, or senior discount. This is not a full origin-destination fare matrix and does not verify the app's stored-value discount assumptions."
     },
     "lrt2": {
       "verified": true,

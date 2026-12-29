@@ -651,6 +651,8 @@ R1,jeepney
     expect(ride.path.length, greaterThan(2));
     expect(ride.fareQuote?.source, isNotEmpty);
     expect(ride.fareQuote?.effectiveDate, '2025-04-02');
+    expect(ride.fareQuote?.note, contains('physical ID is required'));
+    expect(ride.fareQuote?.note, contains('₱16 same-station/Beep-loading'));
     expect(route.fareForPassenger('Regular'), route.totalFare);
     expect(route.fareForPassenger('Student'), isNotNull);
     expect(route.departureTime, DateTime(2026, 6, 1, 8));

@@ -74,6 +74,7 @@ flutter:
     - docs/data/gtfs/feed_info.txt
     - docs/data/reference/route_modes.csv
     - docs/data/reference/fare_config.json
+    - docs/data/reference/service_schedules.json
 
   # To add assets to your application, add an assets section, like this:
   # assets:

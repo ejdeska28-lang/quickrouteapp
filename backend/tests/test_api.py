@@ -4,6 +4,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -285,6 +286,24 @@ class KnownFixtureFareCalculator(FareCalculator):
             "effective_date": "2026-01-01",
             "note": "Fixture fare.",
         }
+
+
+def test_lrt1_quote_includes_user_signage_qualifications() -> None:
+    calculator = FareCalculator()
+    ride = SimpleNamespace(
+        stops=[
+            SimpleNamespace(name="Vito Cruz LRT"),
+            SimpleNamespace(name="Quirino Ave LRT"),
+        ]
+    )
+
+    quote = calculator._station_quote(calculator._modes["lrt1"], ride)
+
+    assert quote is not None
+    assert "physical ID is required" in quote["note"]
+    assert "does not verify the app's stored-value discount assumptions" in quote[
+        "note"
+    ]
 
 
 def test_leg_quotes_sum_known_fares_and_preserve_unknowns(

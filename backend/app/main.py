@@ -815,6 +815,11 @@ class FareCalculator:
         source = rule.get("source", "")
         if all_passengers_discounted and isinstance(temporary.get("source"), str):
             source = f"{source} {temporary['source']}"
+        note_parts = [
+            note.strip()
+            for note in (rule.get("note"), rule.get("signage_note"))
+            if isinstance(note, str) and note.strip()
+        ]
         return {
             "regular": regular_result,
             "student": eligible,
@@ -822,7 +827,7 @@ class FareCalculator:
             "pwd": eligible,
             "source": source,
             "effective_date": effective,
-            "note": rule.get("note"),
+            "note": " ".join(note_parts) or None,
         }
 
 
