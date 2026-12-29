@@ -1,5 +1,73 @@
 # QuickRoute Phase 0: Architecture and Setup
 
+## Current roadmap status
+
+Updated: 2026-12-30
+
+QuickRoute has moved beyond the initial architecture phase. The current
+prototype includes the Flutter application shell, Manila map, place search,
+location action, bundled GTFS route planning, fare estimates, saved-trip
+state, OSRM walking/driving geometry, and a Python standard-library HTTP
+backend for route planning.
+
+### Completed
+
+- Flutter client foundation, responsive navigation, and trip/account/settings
+  screens.
+- CARTO raster map surface with map controls and attribution.
+- User-triggered foreground location, plus Nominatim place search with Manila
+  filtering and in-memory result coalescing.
+- Bundled GTFS parser and direct/one-transfer itinerary planner.
+- Passenger fare estimates and explicit historical-data assumptions.
+- OSRM route-geometry requests with fallback behavior.
+- Saved places, recent places, saved routes, and trip history persisted locally
+  in the Flutter app.
+- Python `/health` and `/plan` backend with bounded input validation, CORS
+  configuration, and Render deployment configuration.
+- SQLAlchemy database models and database API module for Supabase/PostgreSQL,
+  seeded from the existing GTFS data in SQLite tests.
+
+### Ongoing or pending validation
+
+- End-to-end validation on Android, iOS, web, and Windows.
+- Live GPS, Nominatim, OSRM, CORS, and Render connectivity checks.
+- Supabase project provisioning, live TLS connection verification, and
+  migration strategy. The database module is not an active phase-4 HTTP server
+  dependency and must not be assumed deployed.
+- Production CORS origin, domain, TLS, monitoring, logging, and abuse controls.
+- Refresh or replacement of the historical 2013–2015 GTFS and fare assumptions
+  with verified current Manila transit data.
+- Review of transfer walking, service calendars, and current LRT operations.
+
+### Roadmap
+
+| Phase | Objective | Owner | Completion criteria |
+| --- | --- | --- | --- |
+| Production baseline | Validate the existing client/backend against real devices and a deployed HTTPS endpoint | Deployment & QA | Android/iOS/web smoke tests pass; CORS and TLS are configured; known limitations are disclosed |
+| Data currency | Replace or augment historical GTFS with verified, dated routes and schedules | Transit Data | Authoritative sources and licenses are documented; schedule/route diffs are reviewed; stale estimates remain clearly labeled |
+| Database activation | Move verified persistent data to Supabase through versioned migrations | Backend / Data | Live connection passes health checks; schema and seed behavior are migration-tested; backups and rollback exist |
+| Account and trip sync | Decide and implement authenticated saved-trip storage | Backend / Flutter | Privacy model approved; auth and ownership rules are enforced; local-only behavior remains available |
+| Operations | Add monitoring, rate limits, caching, and routine data-update runs | Backend / Operations | Alerts and dashboards exist; abuse limits are tested; deployment and rollback procedures are documented |
+| iOS/Windows launch | Complete platform-specific builds and store/runtime checks | Mobile / Desktop | Platform builds, permissions, signing, and smoke tests pass |
+
+Dependencies:
+
+- Backend route planning and Flutter route UX both consume GTFS-derived
+  estimates and fare assumptions.
+- Supabase, authentication, and server persistence depend on live database
+  provisioning and versioned migrations; they must not block the existing
+  local read-only API.
+- Nominatim and OSRM availability depend on provider terms, attribution,
+  timeouts, caching, and cross-origin behavior.
+- Production readiness depends on current transit data and deployment validation,
+  not just passing local unit/widget tests.
+
+Verified baseline at 2026-12-30:
+
+- `flutter analyze`: no issues.
+- `flutter test`: 87 tests passed.
+- `python -m pytest -q` from `backend`: 31 tests passed.
+
 ## Current project and environment
 
 The existing workspace is a Flutter starter project at the repository root.
@@ -339,6 +407,6 @@ address used by desktop and web.
 - Android runtime testing was not possible because no Android emulator or
   device is configured.
 
-Phase 5 is partially implemented pending Supabase connection verification.
-Validate GPS on a device when one is available, and wait for approval before
-starting Phase 6.
+Phase 5 database foundations are present but pending live Supabase connection
+and migration verification. The production baseline remains blocked on
+deployed endpoint validation, real-device checks, and operational controls.
