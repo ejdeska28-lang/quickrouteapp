@@ -46,6 +46,7 @@ void main() {
 
     final tileLayer = map.children.whereType<TileLayer>().single;
     expect(tileLayer.urlTemplate, MapConfig.tileUrlTemplate);
+    expect(tileLayer.urlTemplate, contains('/light_all/'));
     expect(tileLayer.maxNativeZoom, MapConfig.maxNativeZoom);
     expect(tileLayer.tileBounds, MapConfig.bounds);
     expect(tileLayer.tileBuilder, isNotNull);
@@ -324,6 +325,20 @@ void main() {
     expect(
       markers.any((marker) => marker.point == destination.location),
       isTrue,
+    );
+    final originPin = tester.widget<Container>(
+      find.byKey(const ValueKey('map-screen-endpoint-pin-A')),
+    );
+    final destinationPin = tester.widget<Container>(
+      find.byKey(const ValueKey('map-screen-endpoint-pin-B')),
+    );
+    expect(
+      (originPin.decoration! as BoxDecoration).color,
+      const Color(0xFF00695C),
+    );
+    expect(
+      (destinationPin.decoration! as BoxDecoration).color,
+      const Color(0xFFB54708),
     );
     map.mapController!.move(origin.location, 15);
     await tester.pump(const Duration(milliseconds: 100));

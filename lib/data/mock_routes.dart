@@ -164,6 +164,7 @@ class RouteOption {
     this.destinationPlace,
     this.geometry,
     this.faresByPassengerType,
+    this.fareRange,
     this.departureTime,
     this.waitingMinutes = 0,
     this.headwayEstimateAvailable = false,
@@ -185,6 +186,7 @@ class RouteOption {
   final Place? destinationPlace;
   final List<LatLng>? geometry;
   final Map<String, double>? faresByPassengerType;
+  final FareRange? fareRange;
   final DateTime? departureTime;
   final int waitingMinutes;
   final bool headwayEstimateAvailable;
@@ -367,6 +369,7 @@ class RouteOption {
     destinationPlace: destinationPlace,
     geometry: geometry ?? this.geometry,
     faresByPassengerType: faresByPassengerType,
+    fareRange: fareRange,
     departureTime: departureTime,
     waitingMinutes: waitingMinutes,
     headwayEstimateAvailable: headwayEstimateAvailable,

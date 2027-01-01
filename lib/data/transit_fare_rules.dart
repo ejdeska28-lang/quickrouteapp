@@ -1,5 +1,108 @@
 import 'dart:convert';
 
+class FareRange {
+  const FareRange({
+    required this.currency,
+    required this.minimum,
+    required this.maximum,
+    required this.status,
+    required this.fareBasis,
+    required this.distanceSource,
+    required this.distanceStatus,
+    required this.availabilityReasons,
+    required this.assumptions,
+    required this.fractionalDistanceMethod,
+    required this.note,
+  });
+
+  final String? currency;
+  final double? minimum;
+  final double? maximum;
+  final String status;
+  final Map<String, Object?> fareBasis;
+  final String? distanceSource;
+  final String? distanceStatus;
+  final List<String> availabilityReasons;
+  final List<String> assumptions;
+  final String? fractionalDistanceMethod;
+  final String? note;
+
+  bool get hasAmountRange =>
+      minimum != null &&
+      maximum != null &&
+      (status == 'available' || status == 'provisional');
+
+  factory FareRange.fromJson(Map<String, dynamic> json) {
+    final minimum = _optionalFareAmount(json, 'minimum');
+    final maximum = _optionalFareAmount(json, 'maximum');
+    if (minimum != null && maximum != null && minimum > maximum) {
+      throw const FormatException('Fare range minimum exceeds maximum.');
+    }
+    final fareBasisValue = json['fare_basis'];
+    if (fareBasisValue != null && fareBasisValue is! Map) {
+      throw const FormatException('Fare range has an invalid fare_basis.');
+    }
+    return FareRange(
+      currency: _optionalString(json['currency']),
+      minimum: minimum,
+      maximum: maximum,
+      status: _optionalString(json['status']) ?? 'unavailable',
+      fareBasis: Map.unmodifiable(
+        fareBasisValue == null
+            ? <String, Object?>{}
+            : Map<String, Object?>.from(fareBasisValue),
+      ),
+      distanceSource: _optionalString(json['distance_source']),
+      distanceStatus: _optionalString(json['distance_status']),
+      availabilityReasons: _stringList(json['availability_reasons']),
+      assumptions: _stringList(json['assumptions']),
+      fractionalDistanceMethod: _optionalString(
+        json['fractional_distance_method'],
+      ),
+      note: _optionalString(json['note']),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'currency': currency,
+    'minimum': minimum,
+    'maximum': maximum,
+    'status': status,
+    'fare_basis': fareBasis,
+    'distance_source': distanceSource,
+    'distance_status': distanceStatus,
+    'availability_reasons': availabilityReasons,
+    'assumptions': assumptions,
+    'fractional_distance_method': fractionalDistanceMethod,
+    'note': note,
+  };
+}
+
+double? _optionalFareAmount(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value == null) return null;
+  if (value is! num || !value.isFinite || value < 0) {
+    throw const FormatException('Fare range contains an invalid amount.');
+  }
+  return value.toDouble();
+}
+
+String? _optionalString(Object? value) {
+  if (value == null) return null;
+  if (value is! String) {
+    throw const FormatException('Fare range contains an invalid string field.');
+  }
+  return value;
+}
+
+List<String> _stringList(Object? value) {
+  if (value == null) return const [];
+  if (value is! List || value.any((item) => item is! String)) {
+    throw const FormatException('Fare range contains an invalid string list.');
+  }
+  return List.unmodifiable(value.cast<String>());
+}
+
 class FareQuote {
   const FareQuote({
     required this.regular,
@@ -10,6 +113,7 @@ class FareQuote {
     required this.effectiveDate,
     required this.note,
     this.verificationStatus,
+    this.fareRange,
   });
 
   final double? regular;
@@ -20,6 +124,7 @@ class FareQuote {
   final String? effectiveDate;
   final String? note;
   final String? verificationStatus;
+  final FareRange? fareRange;
 
   double? forPassenger(String passenger) => switch (passenger) {
     'Regular' => regular,

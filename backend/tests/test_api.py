@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import threading
@@ -12,6 +13,7 @@ import pytest
 
 from app.main import (
     FareCalculator,
+    RoadDistanceProvider,
     TransitData,
     create_server,
     haversine_meters,
@@ -37,8 +39,8 @@ R2,T2
 R3,T3
 """,
         stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
-T1,1,A,07:00:00,07:00:00
-T1,2,X,07:10:00,07:10:00
+        T1,1,A,07:00:00,07:00:00
+        T1,2,X,07:10:00,07:10:00
 T1B,1,X,07:00:00,07:00:00
 T1B,2,B,07:10:00,07:10:00
 T2,1,X,07:00:00,07:00:00
@@ -56,6 +58,38 @@ T1,00:00:00,24:00:00,600,0
 T1B,00:00:00,24:00:00,600,0
 T2,00:00:00,24:00:00,600,0
 T3,00:00:00,24:00:00,600,0
+""",
+    )
+
+
+def make_mixed_rail_road_data() -> TransitData:
+    return TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+X,Transfer,14.59,120.99
+B,Destination,14.60,121.00
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,L1,Historical rail segment
+R2,J1,Historical jeepney segment
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+R2,T2
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+        T1,1,A,07:00:00,07:00:00
+        T1,2,X,07:10:00,07:10:00
+T2,1,X,07:20:00,07:20:00
+T2,2,B,07:40:00,07:40:00
+""",
+        route_modes_csv="""route_id,mode
+R1,lrt1
+R2,jeepney
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
 """,
     )
 
@@ -288,6 +322,77 @@ class KnownFixtureFareCalculator(FareCalculator):
         }
 
 
+class SyntheticFareRangeFixture(FareCalculator):
+    """Test-only synthetic range fixture; values are not production fares."""
+
+    def __init__(self, available_route_ids: set[str]) -> None:
+        super().__init__()
+        self._available_route_ids = available_route_ids
+
+    def fare_range_for_ride(self, ride, quote):
+        if ride.route.id not in self._available_route_ids:
+            return super().fare_range_for_ride(ride, quote)
+        amount = {"R1": (10.0, 12.0), "R2": (14.0, 18.0)}[ride.route.id]
+        return {
+            "currency": "PHP",
+            "minimum": amount[0],
+            "maximum": amount[1],
+            "status": "available",
+            "availability_reasons": [],
+            "fare_basis": {
+                "passenger": "regular",
+                "discounts_included": False,
+                "scenario_schedules": [
+                    {
+                        "id": "test_only_synthetic",
+                        "source_document": "synthetic test fixture only",
+                        "effective_date": None,
+                        "applicable_area": "test fixture only",
+                        "verification_status": "not_real_fare",
+                    }
+
+                ],
+            },
+            "distance_source": "test_fixture",
+            "distance_status": "test_fixture",
+            "note": "Synthetic test value; not a QuickRoute fare estimate.",
+        }
+
+
+class MixedRailRoadFareFixture(FareCalculator):
+    def quote(self, ride):
+        if ride.route.mode == "lrt1":
+            return {
+                "regular": 20.0,
+                "student": 16.0,
+                "senior": 16.0,
+                "pwd": 16.0,
+                "source": "synthetic rail test fixture",
+                "effective_date": None,
+                "verification_status": "test_only",
+            }
+        return None
+
+    def fare_range_for_ride(self, ride, quote):
+        if ride.route.mode == "jeepney":
+            return {
+                "currency": "PHP",
+                "minimum": 10.0,
+                "maximum": 12.0,
+                "status": "provisional",
+                "availability_reasons": [],
+                "fare_basis": {
+                    "passenger": "regular",
+                    "discounts_included": False,
+                    "source": "synthetic test fixture only",
+                },
+                "distance_source": "test_fixture",
+                "distance_status": "test_fixture",
+                "note": "Synthetic test value; not a QuickRoute fare estimate.",
+            }
+        return super().fare_range_for_ride(ride, quote)
+
+
 def test_lrt1_quote_includes_user_signage_qualifications() -> None:
     calculator = FareCalculator()
     ride = SimpleNamespace(
@@ -510,7 +615,375 @@ def test_unknown_road_fare_class_keeps_the_route_itinerary(
     road_leg = next(leg for leg in road_route["legs"] if leg["route_id"] == "R1")
     assert road_leg["fare_class"] is None
     assert road_leg["fare_quote"]["fares_by_passenger"]["regular"] is None
+    assert road_leg["fare_quote"]["distance_source"] == "unavailable"
+    assert (
+        road_leg["fare_quote"]["fare_status"]
+        == "unavailable_unknown_vehicle_classification"
+    )
     assert road_route["fares_by_passenger"]["regular"] is None
+
+
+def test_road_fare_response_exposes_osrm_distance_source_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,1,Bus route
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+""",
+        route_modes_csv="""route_id,mode,fare_class
+R1,bus,ordinary_pub
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+""",
+    )
+    osrm_calls = []
+
+    def fake_urlopen(request, timeout):
+        osrm_calls.append((request.full_url, timeout))
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "code": "Ok",
+                    "routes": [{"distance": 5000}],
+                    "waypoints": [
+                        {"location": [120.98, 14.58]},
+                        {"location": [121.0, 14.60]},
+                    ],
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr("app.main.urlopen", fake_urlopen)
+    calculator = FareCalculator(
+        road_distance_provider=RoadDistanceProvider("https://routing.test")
+    )
+    with running_server(data, monkeypatch, calculator) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.58, "longitude": 120.98},
+                "destination": {"latitude": 14.60, "longitude": 121.00},
+            },
+        ) as response:
+            route = json.loads(response.read())["routes"][0]
+
+    quote = route["legs"][0]["fare_quote"]
+    assert route["total_fare"] == 15.0
+    assert route["fares_by_passenger"]["regular"] == 15.0
+    assert quote["fares_by_passenger"]["regular"] == 15.0
+    assert quote["distance_source"] == "osrm_driving_approximation"
+    assert quote["distance_status"] == "available"
+    assert quote["fare_status"] == "available"
+    assert "may differ from the actual bus or jeepney route" in quote[
+        "distance_note"
+    ]
+    assert len(osrm_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "scenario_ids", "applicable_area"),
+    [
+        (
+            "bus",
+            ["ordinary_pub", "aircon_pub"],
+            "Metro Manila",
+        ),
+        (
+            "jeepney",
+            ["traditional_puj", "modern_electric_puj"],
+            "not stated in supplied source",
+        ),
+    ],
+)
+def test_road_fare_range_is_explicitly_unavailable_without_service_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    scenario_ids: list[str],
+    applicable_area: str,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,1,Historical route name
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+""",
+        route_modes_csv=f"route_id,mode,fare_class\nR1,{mode},\n",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+""",
+    )
+    with running_server(data, monkeypatch, FareCalculator()) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.58, "longitude": 120.98},
+                "destination": {"latitude": 14.60, "longitude": 121.00},
+            },
+        ) as response:
+            route = json.loads(response.read())["routes"][0]
+
+    leg = route["legs"][0]
+    fare_range = leg["fare_quote"]["fare_range"]
+    assert leg["route_id"] == "R1"
+    assert leg["route_name"] == "1"
+    assert leg["route_long_name"] == "Historical route name"
+    assert leg["mode"] == mode
+    assert [stop["id"] for stop in leg["stops"]] == ["A", "B"]
+    assert fare_range["currency"] == "PHP"
+    assert fare_range["minimum"] is None
+    assert fare_range["maximum"] is None
+    assert fare_range["status"] == "unavailable"
+    assert fare_range["availability_reasons"]
+    assert fare_range["fare_basis"]["passenger"] == "regular"
+    assert fare_range["fare_basis"]["discounts_included"] is False
+    assert [
+        scenario["id"]
+        for scenario in fare_range["fare_basis"]["scenario_schedules"]
+    ] == scenario_ids
+    assert all(
+        scenario["effective_date"] == "2026-09-28"
+        and scenario["applicable_area"] == applicable_area
+        for scenario in fare_range["fare_basis"]["scenario_schedules"]
+    )
+    assert fare_range["distance_source"] == "unavailable"
+    assert fare_range["distance_status"] == "missing_configuration"
+    assert "fractional-kilometre" in fare_range["note"]
+    assert route["fare_range"]["status"] == "unavailable"
+    assert route["fare_range"]["minimum"] is None
+    assert route["total_fare"] is None
+    assert route["fares_by_passenger"]["regular"] is None
+
+
+def test_transfer_fare_range_is_unavailable_without_partial_sum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(make_test_data(), monkeypatch, FareCalculator()) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    transfer = next(route for route in routes if route["transfers"] == 1)
+    assert transfer["fare_range"]["currency"] == "PHP"
+    assert transfer["fare_range"]["minimum"] is None
+    assert transfer["fare_range"]["maximum"] is None
+    assert transfer["fare_range"]["status"] == "unavailable"
+    assert transfer["fare_range"]["availability_reasons"]
+    assert "partial totals are not returned" in transfer["fare_range"]["note"]
+    assert all(
+        leg["fare_quote"]["fare_range"]["status"] == "unavailable"
+        for leg in transfer["legs"]
+    )
+
+
+def test_synthetic_fixture_serializes_an_available_leg_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        SyntheticFareRangeFixture({"R1"}),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.590, "longitude": 120.990},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    route = next(
+        route
+        for route in routes
+        if route["transfers"] == 0
+        and route["legs"][0]["route_id"] == "R1"
+    )
+    leg = route["legs"][0]
+    assert leg["fare_quote"]["fare_range"] == {
+        "currency": "PHP",
+        "minimum": 10.0,
+        "maximum": 12.0,
+        "status": "available",
+        "availability_reasons": [],
+        "fare_basis": {
+            "passenger": "regular",
+            "discounts_included": False,
+            "scenario_schedules": [
+                {
+                    "id": "test_only_synthetic",
+                    "source_document": "synthetic test fixture only",
+                    "effective_date": None,
+                    "applicable_area": "test fixture only",
+                    "verification_status": "not_real_fare",
+                }
+            ],
+        },
+        "distance_source": "test_fixture",
+        "distance_status": "test_fixture",
+        "note": "Synthetic test value; not a QuickRoute fare estimate.",
+    }
+    assert route["fare_range"]["status"] == "available"
+    assert route["fare_range"]["minimum"] == 10.0
+    assert route["fare_range"]["maximum"] == 12.0
+    assert route["total_fare"] is None
+    assert route["fares_by_passenger"]["regular"] is None
+
+
+def test_synthetic_complete_transfer_sums_all_leg_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        SyntheticFareRangeFixture({"R1", "R2"}),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    transfer = next(
+        route
+        for route in routes
+        if route["transfers"] == 1
+        and [leg["route_id"] for leg in route["legs"]] == ["R1", "R2"]
+    )
+    assert [
+        leg["fare_quote"]["fare_range"]["status"] for leg in transfer["legs"]
+    ] == ["available", "available"]
+    assert transfer["fare_range"]["status"] == "available"
+    assert transfer["fare_range"]["minimum"] == 24.0
+    assert transfer["fare_range"]["maximum"] == 30.0
+    assert transfer["fare_range"]["fare_basis"]["discounts_included"] is False
+    assert transfer["total_fare"] is None
+
+
+def test_synthetic_mixed_transfer_ranges_do_not_return_partial_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        SyntheticFareRangeFixture({"R1"}),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    transfer = next(
+        route
+        for route in routes
+        if route["transfers"] == 1
+        and [leg["route_id"] for leg in route["legs"]] == ["R1", "R2"]
+    )
+    assert transfer["legs"][0]["fare_quote"]["fare_range"]["status"] == "available"
+    assert transfer["legs"][1]["fare_quote"]["fare_range"]["status"] == "unavailable"
+    assert transfer["fare_range"]["status"] == "unavailable"
+    assert transfer["fare_range"]["minimum"] is None
+    assert transfer["fare_range"]["maximum"] is None
+    assert "partial totals are not returned" in transfer["fare_range"]["note"]
+
+
+def test_mixed_rail_road_route_sums_exact_fare_and_provisional_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_mixed_rail_road_data(),
+        monkeypatch,
+        MixedRailRoadFareFixture(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    transfer = next(
+        route
+        for route in routes
+        if route["transfers"] == 1
+        and [leg["route_id"] for leg in route["legs"]] == ["R1", "R2"]
+    )
+    assert transfer["legs"][0]["fare_quote"]["fare_range"]["status"] == "available"
+    assert transfer["legs"][0]["fare_quote"]["fare_range"]["minimum"] == 20.0
+    assert transfer["legs"][1]["fare_quote"]["fare_range"]["status"] == "provisional"
+    assert transfer["fare_range"]["status"] == "provisional"
+    assert transfer["fare_range"]["minimum"] == 30.0
+    assert transfer["fare_range"]["maximum"] == 32.0
+    assert transfer["total_fare"] is None
+    assert transfer["fares_by_passenger"]["regular"] is None
+
+
+def test_fractional_shape_distance_is_disclosed_in_provisional_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = make_geometry_data(
+        shapes_csv="""shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+""",
+    )
+    with running_server(data, monkeypatch, FareCalculator()) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+            },
+        ) as response:
+            route = json.loads(response.read())["routes"][0]
+
+    fare_range = route["legs"][0]["fare_quote"]["fare_range"]
+    assert route["legs"][0]["geometry_source"] == "gtfs_shape"
+    assert fare_range["distance_source"] == "historical_gtfs_shape"
+    assert fare_range["distance_status"] == "available"
+    assert fare_range["minimum"] is not None
+    assert fare_range["maximum"] is not None
+    assert fare_range["status"] == "provisional"
+    assert (
+        fare_range["fractional_distance_method"]
+        == "whole_kilometer_scenario_bracket"
+    )
+    assert route["fare_range"]["status"] == "provisional"
 
 
 def test_selects_nearby_connected_stop_when_nearest_has_no_route(
@@ -794,6 +1267,65 @@ T2,3,C,07:20:00,07:20:00
         departure_time=datetime(2026, 6, 1, 7),
     )[0]
     ride = route["rides"][0]
+
+    assert ride["geometry"] is None
+    assert ride["geometry_source"] == "unavailable"
+
+
+def test_pattern_with_a_missing_trip_shape_has_no_geometry() -> None:
+    data = make_geometry_data(
+        shapes_csv="""shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+""",
+        trips_csv="""trip_id,route_id,shape_id
+T1,R1,S1
+T2,R1,
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:10:00,07:10:00
+T1,3,C,07:20:00,07:20:00
+T2,1,A,08:00:00,08:00:00
+T2,2,B,08:10:00,08:10:00
+T2,3,C,08:20:00,08:20:00
+""",
+    )
+
+    ride = data.plan_stop_ids(
+        "A",
+        "C",
+        1,
+        departure_time=datetime(2026, 6, 1, 7),
+    )[0]["rides"][0]
+
+    assert ride["geometry"] is None
+    assert ride["geometry_source"] == "unavailable"
+
+
+def test_ambiguous_directional_shape_match_has_no_geometry() -> None:
+    data = make_geometry_data(
+        shapes_csv="""shape_id,shape_pt_sequence,shape_pt_lat,shape_pt_lon
+S1,1,14.5800,120.9800
+S1,2,14.5900,120.9900
+S1,3,14.6000,121.0000
+S1,4,14.5900,120.9900
+S1,5,14.5800,120.9800
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:10:00,07:10:00
+T1,3,C,07:20:00,07:20:00
+""",
+    )
+
+    ride = data.plan_stop_ids(
+        "A",
+        "C",
+        1,
+        departure_time=datetime(2026, 6, 1, 7),
+    )[0]["rides"][0]
 
     assert ride["geometry"] is None
     assert ride["geometry_source"] == "unavailable"

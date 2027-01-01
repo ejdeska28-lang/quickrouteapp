@@ -15,6 +15,7 @@ import '../data/place_repository.dart';
 import '../services/current_location_service.dart';
 import '../features/trip/trip_details_sheet.dart';
 import '../widgets/carto_map_surface.dart';
+import '../widgets/rail_station_map_marker.dart';
 import 'prototype_screens.dart';
 import 'transit_planner_screen.dart';
 
@@ -68,6 +69,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   bool _hasTileError = false;
   bool _isLocating = false;
   bool _showTripDetails = false;
+  double _mapZoom = MapConfig.initialZoom;
   LatLng? _currentLocation;
   int _tileLayerRevision = 0;
   QuickRouteState? _observedTripState;
@@ -117,8 +119,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
       ),
       backgroundColor: const Color(0xFFE8EEEB),
       onMapReady: _onMapReady,
-      onPositionChanged: (camera, _) =>
-          widget.onCameraChanged?.call(camera.center),
+      onPositionChanged: _handleMapPositionChanged,
       onTap: (_, point) => _handleMapClick(point),
       onLongPress: (_, point) => _showPointActions(point),
     );
@@ -126,10 +127,22 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
 
   void _onMapReady() {
     if (!mounted || _mapReady) return;
+    _mapZoom = _mapController.camera.zoom;
     setState(() => _mapReady = true);
     widget.onMapReadyChanged?.call(true);
     WidgetsBinding.instance.addPostFrameCallback((_) => _fitSelectedRoute());
   }
+
+  void _handleMapPositionChanged(MapCamera camera, bool _) {
+    widget.onCameraChanged?.call(camera.center);
+    final oldDetailLevel = _stationDetailLevel(_mapZoom);
+    _mapZoom = camera.zoom;
+    if (oldDetailLevel != _stationDetailLevel(_mapZoom) && mounted) {
+      setState(() {});
+    }
+  }
+
+  int _stationDetailLevel(double zoom) => zoom >= 15 ? 1 : 0;
 
   bool _isInManila(LatLng point) {
     final bounds = MapConfig.bounds;
@@ -698,7 +711,6 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   Marker _endpointMarker({
     required LatLng point,
     required String label,
-    bool outlined = false,
     bool highContrast = false,
   }) => Marker(
     point: point,
@@ -715,11 +727,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => _showEndpointActions(label == 'A'),
-          child: _PlainMapPin(
-            outlined: outlined,
-            highContrast: highContrast,
-            label: label,
-          ),
+          child: _PlainMapPin(highContrast: highContrast, label: label),
         ),
       ),
     ),
@@ -1084,6 +1092,20 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                   : [
                       for (final point in _transitStopLocations)
                         _stationMarker(point, null),
+                      if (!QuickRouteScope.of(context).simpleMap &&
+                          _mapZoom >= 15)
+                        for (final station in QuickRouteScope.of(
+                          context,
+                        ).railStations)
+                          Marker(
+                            point: station.location,
+                            width: 20,
+                            height: 20,
+                            child: RailStationMapMarker(
+                              key: ValueKey('rail-station-${station.id}'),
+                              name: station.name,
+                            ),
+                          ),
                       for (final place
                           in _routeLegs
                               .expand((leg) => leg.intermediateStops)
@@ -1093,7 +1115,6 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
                         _endpointMarker(
                           point: _pinA,
                           label: 'A',
-                          outlined: true,
                           highContrast: _tripState.highContrast,
                         ),
                       if (QuickRouteScope.of(context).hasPlannedTrip)
@@ -1292,6 +1313,14 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               ),
             ),
           ),
+          if (!state.simpleMap &&
+              _mapZoom >= 15 &&
+              state.railStations.isNotEmpty)
+            const Positioned(
+              left: 8,
+              bottom: 40,
+              child: RailStationMapLegend(),
+            ),
           if (widget.showHomeContent)
             Positioned(
               top: 16,
@@ -1622,24 +1651,23 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
 }
 
 class _PlainMapPin extends StatelessWidget {
-  const _PlainMapPin({
-    this.outlined = false,
-    this.highContrast = false,
-    this.label,
-  });
+  const _PlainMapPin({this.highContrast = false, this.label});
 
-  final bool outlined;
   final bool highContrast;
   final String? label;
 
   @override
   Widget build(BuildContext context) {
+    final pinColor = label == 'A'
+        ? const Color(0xFF00695C)
+        : const Color(0xFFB54708);
     return Container(
+      key: label == null ? null : ValueKey('map-screen-endpoint-pin-$label'),
       decoration: BoxDecoration(
-        color: outlined ? Colors.white : const Color(0xFF7B1226),
+        color: label == null ? Colors.white : pinColor,
         shape: BoxShape.circle,
         border: Border.all(
-          color: highContrast ? Colors.white : const Color(0xFF7B1226),
+          color: highContrast ? Colors.black : Colors.white,
           width: highContrast ? 4 : 3,
         ),
         boxShadow: const [
@@ -1662,8 +1690,8 @@ class _PlainMapPin extends StatelessWidget {
             )
           : Text(
               label!,
-              style: TextStyle(
-                color: outlined ? const Color(0xFF7B1226) : Colors.white,
+              style: const TextStyle(
+                color: Colors.white,
                 fontSize: 16,
                 fontWeight: FontWeight.w900,
               ),

@@ -200,6 +200,7 @@ class QuickRouteState extends ChangeNotifier {
       _savedRouteSavedAt[_routeSignature(route)];
   List<Place> get savedPlaces => List.unmodifiable(_savedPlaces);
   List<Place> get recentPlaces => List.unmodifiable(_recentPlaces);
+  List<Place> get railStations => _gtfsPlanner?.railStations ?? const [];
   int? get selectedLegIndex => _selectedLegIndex;
   Place? get originPlace => _originPlace;
   Place? get destinationPlace => _destinationPlace;
@@ -736,6 +737,7 @@ class QuickRouteState extends ChangeNotifier {
     'source': quote.source,
     'effectiveDate': quote.effectiveDate,
     'note': quote.note,
+    'fareRange': quote.fareRange?.toJson(),
   };
 
   FareQuote? _decodeFareQuote(Map<String, dynamic> decoded) {
@@ -757,7 +759,17 @@ class QuickRouteState extends ChangeNotifier {
           ? decoded['effectiveDate'] as String
           : null,
       note: decoded['note'] is String ? decoded['note'] as String : null,
+      fareRange: _decodeFareRange(decoded['fareRange']),
     );
+  }
+
+  FareRange? _decodeFareRange(Object? value) {
+    if (value is! Map) return null;
+    try {
+      return FareRange.fromJson(Map<String, dynamic>.from(value));
+    } on FormatException {
+      return null;
+    }
   }
 
   List<LatLng>? _decodeLatLngList(Object? value) {
@@ -792,6 +804,7 @@ class QuickRouteState extends ChangeNotifier {
         : jsonDecode(_serializePlace(route.destinationPlace!)),
     'geometry': route.geometry?.map(_serializeLatLng).toList(),
     'faresByPassengerType': route.faresByPassengerType,
+    'fareRange': route.fareRange?.toJson(),
     'departureTime': route.departureTime?.toIso8601String(),
     'waitingMinutes': route.waitingMinutes,
     'headwayEstimateAvailable': route.headwayEstimateAvailable,
@@ -864,6 +877,7 @@ class QuickRouteState extends ChangeNotifier {
         destinationPlace: destinationPlace,
         geometry: _decodeLatLngList(decoded['geometry']),
         faresByPassengerType: fares,
+        fareRange: _decodeFareRange(decoded['fareRange']),
         departureTime: departureTime,
         waitingMinutes: decoded['waitingMinutes'] is int
             ? decoded['waitingMinutes'] as int
@@ -1653,6 +1667,7 @@ class QuickRouteState extends ChangeNotifier {
       destinationPlace: destination,
       geometry: [for (final leg in legs) ...leg.path],
       faresByPassengerType: fares,
+      fareRange: apiRoute.fareRange,
       departureTime: _departureTimeForChoice(),
       waitingMinutes: apiRoute.rides.fold<int>(
         0,
@@ -1695,7 +1710,7 @@ class QuickRouteState extends ChangeNotifier {
   FareQuote? _fareQuoteFromApi(TransitApiFareQuote? quote) {
     if (quote == null) return null;
     final fares = quote.faresByPassenger;
-    if (fares.isEmpty) return null;
+    if (fares.isEmpty && quote.fareRange == null) return null;
     return FareQuote(
       regular: fares['regular'],
       student: fares['student'],
@@ -1703,8 +1718,12 @@ class QuickRouteState extends ChangeNotifier {
       pwd: fares['pwd'],
       source: quote.source ?? 'Fare source unavailable',
       effectiveDate: quote.effectiveDate,
-      note: quote.note ?? 'Fare unavailable for this mode or stop pair.',
+      note:
+          quote.note ??
+          quote.fareRange?.note ??
+          'Fare unavailable for this mode or stop pair.',
       verificationStatus: quote.verificationStatus,
+      fareRange: quote.fareRange,
     );
   }
 

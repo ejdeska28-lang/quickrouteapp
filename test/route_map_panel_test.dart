@@ -7,6 +7,36 @@ import 'package:quickroute/data/place_repository.dart' show Place, PlaceType;
 import 'package:quickroute/widgets/route_map_panel.dart';
 
 void main() {
+  testWidgets('A and B endpoint pins use distinct colors', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: SizedBox(
+          width: 400,
+          height: 600,
+          child: RouteMapPanel(
+            origin: LatLng(14.58, 120.98),
+            destination: LatLng(14.60, 121.00),
+          ),
+        ),
+      ),
+    );
+
+    final originPin = tester.widget<Container>(
+      find.byKey(const ValueKey('route-map-endpoint-pin-A')),
+    );
+    final destinationPin = tester.widget<Container>(
+      find.byKey(const ValueKey('route-map-endpoint-pin-B')),
+    );
+    expect(
+      (originPin.decoration! as BoxDecoration).color,
+      const Color(0xFF00695C),
+    );
+    expect(
+      (destinationPin.decoration! as BoxDecoration).color,
+      const Color(0xFFB54708),
+    );
+  });
+
   testWidgets('does not draw a direct line without an itinerary', (
     tester,
   ) async {

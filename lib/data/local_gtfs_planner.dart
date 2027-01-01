@@ -64,6 +64,24 @@ class LocalGtfsPlanner {
     return nearestDistance.round();
   }
 
+  List<Place> get railStations => List.unmodifiable(
+    _stops.values
+        .where((stop) => stop.name.toLowerCase().endsWith('lrt'))
+        .map(
+          (stop) => Place(
+            id: 'gtfs-${stop.id}',
+            name: stop.name.replaceFirst(
+              RegExp(r'\s+LRT$', caseSensitive: false),
+              '',
+            ),
+            area: 'Manila',
+            type: PlaceType.station,
+            location: stop.location,
+            transportModes: const ['LRT'],
+          ),
+        ),
+  );
+
   static Future<LocalGtfsPlanner> loadFromAssets({AssetBundle? bundle}) async {
     try {
       final assetBundle = bundle ?? rootBundle;

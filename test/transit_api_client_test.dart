@@ -22,6 +22,7 @@ void main() {
                 'transfers': 0,
                 'estimated_minutes': 25,
                 'walking_distance_meters': 0,
+                'fare_range': _availableFareRange(),
                 'total_fare': 19.0,
                 'fares_by_passenger': {
                   'regular': 19.0,
@@ -49,6 +50,7 @@ void main() {
                         'senior': 9.5,
                         'pwd': 9.5,
                       },
+                      'fare_range': _availableFareRange(),
                       'source': 'fixture fare source',
                       'effective_date': '2026-09-28',
                       'note': 'Fixture estimate.',
@@ -84,6 +86,17 @@ void main() {
     expect(postedBody['departure_time'], '2026-02-02T07:00:00.000');
     expect(plan.feedVintage, '2013-2015');
     expect(plan.routes.single.estimatedMinutes, 25);
+    expect(plan.routes.single.fareRange?.status, 'provisional');
+    expect(plan.routes.single.fareRange?.minimum, 15);
+    expect(plan.routes.single.fareRange?.maximum, 18);
+    expect(
+      plan.routes.single.fareRange?.fareBasis['scenario_schedules'],
+      isA<List>(),
+    );
+    expect(
+      plan.routes.single.fareRange?.fractionalDistanceMethod,
+      'whole_kilometer_scenario_bracket',
+    );
     expect(plan.routes.single.rides.single.route.mode, TransitMode.lrt1);
     expect(plan.routes.single.rides.single.estimatedMinutes, 20);
     expect(plan.routes.single.rides.single.waitMinutes, 5);
@@ -97,6 +110,58 @@ void main() {
       plan.routes.single.rides.single.fareQuote?.source,
       'fixture fare source',
     );
+    expect(
+      plan.routes.single.rides.single.fareQuote?.fareRange?.distanceSource,
+      'osrm_driving_approximation',
+    );
+  });
+
+  test('parses unavailable ranges and tolerates legacy routes without them', () {
+    final unavailable = TransitApiRoute.fromJson({
+      'id': 'gtfs-unavailable',
+      'title': 'Bus',
+      'transfers': 0,
+      'estimated_minutes': 10,
+      'walking_distance_meters': 0,
+      'total_fare': null,
+      'fares_by_passenger': {'regular': null},
+      'fare_range': {
+        'currency': 'PHP',
+        'minimum': null,
+        'maximum': null,
+        'status': 'unavailable',
+        'availability_reasons': ['distance_unavailable_or_invalid'],
+        'fare_basis': {'passenger': 'regular'},
+        'distance_source': 'unavailable',
+        'distance_status': 'missing_configuration',
+        'note': 'Configure OSRM for an estimated distance.',
+      },
+      'legs': [],
+    });
+    final legacy = TransitApiRoute.fromJson({
+      'id': 'gtfs-legacy',
+      'title': 'Bus',
+      'transfers': 0,
+      'estimated_minutes': 10,
+      'walking_distance_meters': 0,
+      'total_fare': 12,
+      'fares_by_passenger': {'regular': 12},
+      'legs': [],
+    });
+
+    expect(unavailable.fareRange?.status, 'unavailable');
+    expect(unavailable.fareRange?.minimum, isNull);
+    expect(
+      unavailable.fareRange?.availabilityReasons,
+      ['distance_unavailable_or_invalid'],
+    );
+    expect(unavailable.fareRange?.distanceStatus, 'missing_configuration');
+    expect(
+      unavailable.fareRange?.note,
+      'Configure OSRM for an estimated distance.',
+    );
+    expect(legacy.fareRange, isNull);
+    expect(legacy.totalFare, 12);
   });
 
   test('rejects invalid route coordinates before making a request', () async {
@@ -268,6 +333,32 @@ void main() {
     );
   });
 }
+
+Map<String, Object?> _availableFareRange() => {
+  'currency': 'PHP',
+  'minimum': 15.0,
+  'maximum': 18.0,
+  'status': 'provisional',
+  'availability_reasons': <String>[],
+  'fare_basis': {
+    'passenger': 'regular',
+    'discounts_included': false,
+    'scenario_schedules': [
+      {
+        'id': 'ordinary_pub',
+        'source_document': 'fixture schedule',
+        'effective_date': '2026-09-28',
+        'applicable_area': 'Metro Manila',
+        'verification_status': 'current_applicability_unverified',
+      },
+    ],
+  },
+  'distance_source': 'osrm_driving_approximation',
+  'distance_status': 'available',
+  'fractional_distance_method': 'whole_kilometer_scenario_bracket',
+  'assumptions': ['Candidate schedule assumption.'],
+  'note': 'Provisional estimated range only.',
+};
 
 Map<String, Object> _stop(
   String id,

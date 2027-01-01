@@ -101,6 +101,10 @@ void main() {
       );
       expect(transitRoute.durationAvailable, isFalse);
       expect(transitRoute.fareForPassenger('Regular'), isNull);
+      expect(
+        transitRoute.fareRange?.note,
+        'Distance unavailable: configure OSRM to estimate this road fare.',
+      );
       expect(find.text('Route source: Backend API'), findsOneWidget);
 
       state.selectRoute(transitRoute);
@@ -108,6 +112,10 @@ void main() {
 
       expect(find.textContaining('Duration unavailable'), findsWidgets);
       expect(find.textContaining('Fare unavailable'), findsWidgets);
+      expect(
+        find.textContaining('configure OSRM to estimate this road fare'),
+        findsWidgets,
+      );
       expect(find.text('0 min'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
 
@@ -126,6 +134,64 @@ void main() {
       expect(find.textContaining('Walking'), findsNothing);
     },
   );
+
+  testWidgets('shows backend road fare ranges as estimated and provisional', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(900, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(),
+      gtfsLoader: () async {
+        throw const TransitDataException('Fixture feed unavailable.');
+      },
+      transitPlanner: _apiClient(
+        (_) async => http.Response(jsonEncode(_provisionalFarePlan()), 200),
+      ),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+
+    await tester.pumpWidget(
+      QuickRouteScope(
+        notifier: state,
+        child: const MaterialApp(
+          home: Scaffold(body: TripDetailsSheet(docked: true)),
+        ),
+      ),
+    );
+
+    state
+      ..setOriginPlace(_place('origin', 14.5664, 120.98))
+      ..setDestinationPlace(_place('destination', 14.57, 120.98));
+    await _waitForApi(state);
+    await tester.pump();
+
+    final route = state.routes.firstWhere(
+      (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
+    expect(route.fareForPassenger('Regular'), isNull);
+    expect(route.fareRange?.status, 'provisional');
+    expect(route.fareRange?.minimum, 15);
+    expect(route.fareRange?.maximum, 18);
+    state.selectRoute(route);
+    await tester.pump();
+    expect(
+      find.textContaining('Estimated · Provisional · Regular'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('₱15.00–₱18.00'), findsOneWidget);
+
+    expect(find.text('Fare basis'), findsOneWidget);
+    await tester.tap(find.text('Fare basis'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Candidate schedule assumption.'), findsWidgets);
+    expect(find.textContaining('OSRM driving approximation'), findsWidgets);
+  });
 
   test('shows local GTFS routes explicitly when the API fails', () async {
     SharedPreferences.setMockInitialValues({});
@@ -474,6 +540,18 @@ Map<String, Object?> _unknownFarePlan() => {
         'senior': null,
         'pwd': null,
       },
+      'fare_range': {
+        'currency': 'PHP',
+        'minimum': null,
+        'maximum': null,
+        'status': 'unavailable',
+        'availability_reasons': ['distance_unavailable_or_invalid'],
+        'fare_basis': {'passenger': 'regular'},
+        'distance_source': 'unavailable',
+        'distance_status': 'missing_configuration',
+        'note':
+            'Distance unavailable: configure OSRM to estimate this road fare.',
+      },
       'legs': [
         {
           'route_id': 'J1',
@@ -490,6 +568,17 @@ Map<String, Object?> _unknownFarePlan() => {
               'senior': null,
               'pwd': null,
             },
+            'fare_range': {
+              'currency': 'PHP',
+              'minimum': null,
+              'maximum': null,
+              'status': 'unavailable',
+              'availability_reasons': ['distance_unavailable_or_invalid'],
+              'fare_basis': {'passenger': 'regular'},
+              'distance_source': 'unavailable',
+              'distance_status': 'missing_configuration',
+              'note': 'Distance unavailable: configure OSRM to estimate this road fare.',
+            },
             'source': null,
             'effective_date': null,
             'note': null,
@@ -504,6 +593,43 @@ Map<String, Object?> _unknownFarePlan() => {
   'feed_vintage': '2013-2015',
   'estimate_disclaimer': 'Transit schedules and fares are estimates.',
 };
+
+Map<String, Object?> _provisionalFarePlan() {
+  final plan = _unknownFarePlan();
+  final routes = plan['routes'] as List<Object?>;
+  final route = routes.single as Map<String, Object?>;
+  final range = <String, Object?>{
+    'currency': 'PHP',
+    'minimum': 15.0,
+    'maximum': 18.0,
+    'status': 'provisional',
+    'availability_reasons': <String>[],
+    'fare_basis': {
+      'passenger': 'regular',
+      'discounts_included': false,
+      'scenario_schedules': [
+        {
+          'id': 'ordinary_pub',
+          'source_document': 'fixture candidate schedule',
+          'effective_date': '2026-09-28',
+          'applicable_area': 'Metro Manila',
+          'verification_status': 'current_applicability_unverified',
+        },
+      ],
+    },
+    'distance_source': 'osrm_driving_approximation',
+    'distance_status': 'available',
+    'fractional_distance_method': 'whole_kilometer_scenario_bracket',
+    'assumptions': ['Candidate schedule assumption.'],
+    'note': 'Provisional estimated range only.',
+  };
+  route['fare_range'] = range;
+  final legs = route['legs'] as List<Object?>;
+  final leg = legs.single as Map<String, Object?>;
+  final fareQuote = leg['fare_quote'] as Map<String, Object?>;
+  fareQuote['fare_range'] = range;
+  return plan;
+}
 
 Map<String, Object?> _timedPlan({bool includeTransfer = false}) {
   final firstRide =
@@ -554,6 +680,17 @@ Map<String, Object?> _timedPlan({bool includeTransfer = false}) {
           'student': includeTransfer ? 21.6 : 9.6,
           'senior': includeTransfer ? 21.6 : 9.6,
           'pwd': includeTransfer ? 21.6 : 9.6,
+        },
+        'fare_range': {
+          'currency': 'PHP',
+          'minimum': null,
+          'maximum': null,
+          'status': 'unavailable',
+          'availability_reasons': ['distance_unavailable_or_invalid'],
+          'fare_basis': {'passenger': 'regular'},
+          'distance_source': 'unavailable',
+          'distance_status': 'missing_configuration',
+          'note': 'Distance unavailable: configure OSRM to estimate this road fare.',
         },
         'legs': rides,
       },

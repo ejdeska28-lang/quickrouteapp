@@ -12,6 +12,21 @@ import 'package:quickroute/data/transit_fare_rules.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('exposes only the feed records named as LRT stations', () async {
+    final planner = await LocalGtfsPlanner.loadFromAssets();
+    final stations = planner.railStations;
+
+    expect(stations, hasLength(16));
+    expect(
+      stations.map((station) => station.name),
+      containsAll(['Vito Cruz', 'Recto', 'Legarda', 'V. Mapa']),
+    );
+    expect(
+      stations.every((station) => station.type == PlaceType.station),
+      isTrue,
+    );
+  });
+
   test('plans direct and one-transfer rides from ordered GTFS stops', () {
     final planner = LocalGtfsPlanner.fromCsvTexts(
       stops: '''

@@ -4,15 +4,25 @@ import csv
 import json
 import math
 import os
+import threading
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import (
+    Decimal,
+    InvalidOperation,
+    ROUND_CEILING,
+    ROUND_FLOOR,
+    ROUND_HALF_UP,
+)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.error import URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +31,7 @@ MAX_REQUEST_BODY_BYTES = 16 * 1024
 DEFAULT_MAX_SNAP_DISTANCE_METERS = 1000
 MAX_SHAPE_STOP_DISTANCE_METERS = 200
 MAX_SHAPE_SEGMENT_DISTANCE_METERS = 5000
+OSRM_REQUEST_TIMEOUT_SECONDS = 5
 DATA_SOURCE = "Sakay.ph / DOTC GTFS"
 DATA_VINTAGE = "2013-2015"
 ESTIMATE_DISCLAIMER = (
@@ -167,6 +178,129 @@ class Ride:
                 (min(exact_departures) - second_of_day) / 60
             )
         return duration, 0
+
+
+@dataclass(frozen=True)
+class _DistanceEstimate:
+    meters: float | None
+    source: str
+    status: str
+
+
+class RoadDistanceProvider:
+    def __init__(
+        self,
+        driving_url: str | None = None,
+        timeout_seconds: int = OSRM_REQUEST_TIMEOUT_SECONDS,
+    ) -> None:
+        self._driving_url = (
+            os.getenv("QUICKROUTE_OSRM_DRIVING_URL")
+            if driving_url is None
+            else driving_url
+        )
+        self._timeout_seconds = timeout_seconds
+        self._cache: dict[tuple[str, tuple[tuple[float, float], ...]], float] = {}
+        self._request_locks: dict[
+            tuple[str, tuple[tuple[float, float], ...]], threading.Lock
+        ] = {}
+        self._cache_lock = threading.Lock()
+
+    def distance_for_ride(self, ride: Ride) -> _DistanceEstimate:
+        if ride.geometry_source == "gtfs_shape":
+            shape_distance = sum(
+                haversine_meters(first[0], first[1], second[0], second[1])
+                for first, second in zip(ride.geometry, ride.geometry[1:])
+            )
+            if math.isfinite(shape_distance) and shape_distance > 0:
+                return _DistanceEstimate(
+                    shape_distance,
+                    "historical_gtfs_shape",
+                    "available",
+                )
+        if not self._driving_url:
+            return _DistanceEstimate(None, "unavailable", "missing_configuration")
+        try:
+            return _DistanceEstimate(
+                self._osrm_distance(ride.stops),
+                "osrm_driving_approximation",
+                "available",
+            )
+        except _DistanceUnavailable as error:
+            return _DistanceEstimate(None, "unavailable", error.status)
+
+    def _osrm_distance(self, stops: tuple[Stop, ...]) -> float:
+        if len(stops) < 2:
+            raise _DistanceUnavailable("invalid_stop_sequence")
+        try:
+            parsed = urlsplit(self._driving_url or "")
+            valid_port = parsed.port is None or 1 <= parsed.port <= 65535
+        except ValueError as error:
+            raise _DistanceUnavailable("invalid_configuration") from error
+        if (
+            parsed.scheme not in {"http", "https"}
+            or parsed.hostname is None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or not valid_port
+        ):
+            raise _DistanceUnavailable("invalid_configuration")
+
+        base_path = parsed.path.rstrip("/")
+        endpoint = (
+            base_path
+            if base_path.endswith("/route/v1/driving")
+            else f"{base_path}/route/v1/driving"
+        )
+        coordinates = tuple(
+            (stop.longitude, stop.latitude) for stop in stops
+        )
+        cache_key = (self._driving_url or "", coordinates)
+        with self._cache_lock:
+            request_lock = self._request_locks.setdefault(
+                cache_key,
+                threading.Lock(),
+            )
+        with request_lock:
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+            coordinate_path = ";".join(
+                f"{longitude:.7f},{latitude:.7f}"
+                for longitude, latitude in coordinates
+            )
+            query = urlencode(
+                {
+                    "overview": "false",
+                    "steps": "false",
+                    "alternatives": "false",
+                }
+            )
+            request = Request(
+                f"{parsed.scheme}://{parsed.netloc}{endpoint}/"
+                f"{coordinate_path}?{query}",
+                headers={"Accept": "application/json"},
+            )
+            try:
+                with urlopen(request, timeout=self._timeout_seconds) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+            except (OSError, URLError, TimeoutError):
+                raise _DistanceUnavailable("routing_failure") from None
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise _DistanceUnavailable("invalid_response") from None
+
+            distance = _osrm_route_distance(payload, coordinates)
+            with self._cache_lock:
+                self._cache[cache_key] = distance
+            return distance
+
+
+class _DistanceUnavailable(Exception):
+    def __init__(self, status: str) -> None:
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -743,7 +877,11 @@ class TransitData:
 
 
 class FareCalculator:
-    def __init__(self, path: Path = DATA_ROOT / "reference" / "fare_config.json") -> None:
+    def __init__(
+        self,
+        path: Path = DATA_ROOT / "reference" / "fare_config.json",
+        road_distance_provider: RoadDistanceProvider | None = None,
+    ) -> None:
         with path.open(encoding="utf-8") as source:
             decoded = json.load(source)
         if not isinstance(decoded, dict) or not isinstance(decoded.get("modes"), dict):
@@ -753,6 +891,353 @@ class FareCalculator:
         if not isinstance(fare_categories, dict):
             raise ValueError("Fare configuration has no fare_categories object.")
         self._fare_categories = fare_categories
+        range_estimation = decoded.get("road_fare_range_estimation")
+        self._road_fare_range_estimation = (
+            range_estimation if isinstance(range_estimation, dict) else {}
+        )
+        self._road_distance_provider = (
+            road_distance_provider or RoadDistanceProvider()
+        )
+
+    def fare_range_basis(
+        self,
+        mode: str,
+        fare_class: str | None = None,
+    ) -> dict[str, object]:
+        scenario_ids = {
+            "bus": ("ordinary_pub", "aircon_pub"),
+            "jeepney": ("traditional_puj", "modern_electric_puj"),
+        }.get(mode, ())
+        if fare_class in scenario_ids:
+            scenario_ids = (fare_class,)
+        fare_categories = getattr(self, "_fare_categories", {})
+        if not isinstance(fare_categories, dict):
+            fare_categories = {}
+        scenarios = []
+        for scenario_id in scenario_ids:
+            rule = fare_categories.get(scenario_id)
+            if not isinstance(rule, dict):
+                continue
+            source = rule.get("source_document")
+            effective_date = rule.get("effective_date")
+            source_text = source if isinstance(source, str) else None
+            scope = (
+                "Metro Manila"
+                if mode == "bus" and source_text and "Metro Manila" in source_text
+                else (
+                    "not stated in supplied source"
+                    if mode == "jeepney"
+                    else "not established"
+                )
+            )
+            scenarios.append(
+                {
+                    "id": scenario_id,
+                    "source_document": source_text,
+                    "effective_date": (
+                        effective_date
+                        if isinstance(effective_date, str)
+                        else None
+                    ),
+                    "applicable_area": scope,
+                    "verification_status": rule.get("verification_status"),
+                }
+            )
+        return {
+            "passenger": "regular",
+            "discounts_included": False,
+            "scenario_schedules": scenarios,
+        }
+
+    def fare_range_for_ride(
+        self,
+        ride: Ride,
+        quote: dict[str, object] | None,
+    ) -> dict[str, object]:
+        if ride.route.mode in ("lrt1", "lrt2"):
+            regular = quote.get("regular") if quote is not None else None
+            if (
+                isinstance(regular, (int, float))
+                and not isinstance(regular, bool)
+                and math.isfinite(float(regular))
+            ):
+                return {
+                    "currency": "PHP",
+                    "minimum": float(regular),
+                    "maximum": float(regular),
+                    "status": "available",
+                    "availability_reasons": [],
+                    "fare_basis": {
+                        "passenger": "regular",
+                        "discounts_included": False,
+                        "source": quote.get("source"),
+                        "effective_date": quote.get("effective_date"),
+                        "verification_status": quote.get(
+                            "verification_status"
+                        ),
+                    },
+                    "distance_source": "not_applicable",
+                    "distance_status": "not_required",
+                    "note": "Exact configured rail regular fare.",
+                }
+            return _unavailable_fare_range(ride, self, quote)
+        return self._provisional_road_fare_range(ride, quote)
+
+    def _provisional_road_fare_range(
+        self,
+        ride: Ride,
+        quote: dict[str, object] | None,
+    ) -> dict[str, object]:
+        mode = ride.route.mode
+        scenario_ids = {
+            "bus": ("ordinary_pub", "aircon_pub"),
+            "jeepney": ("traditional_puj", "modern_electric_puj"),
+        }.get(mode)
+        if scenario_ids is None:
+            return _unavailable_fare_range(ride, self, quote)
+        configured_class = getattr(ride.route, "fare_class", None)
+        if configured_class is not None:
+            if configured_class not in scenario_ids:
+                return _unavailable_fare_range(
+                    ride,
+                    self,
+                    quote,
+                    extra_reasons=["unsupported_vehicle_classification"],
+                )
+            scenario_ids = (configured_class,)
+
+        estimate_policy = getattr(self, "_road_fare_range_estimation", {})
+        if (
+            estimate_policy.get("status") != "provisional"
+            or estimate_policy.get("fractional_distance_method")
+            != "whole_kilometer_scenario_bracket"
+        ):
+            return _unavailable_fare_range(
+                ride,
+                self,
+                quote,
+                extra_reasons=["provisional_range_policy_not_configured"],
+            )
+
+        route_text = " ".join(
+            str(getattr(ride.route, field, ""))
+            for field in ("id", "short_name", "long_name")
+        ).casefold()
+        excluded_markers = (
+            "p2p",
+            "point-to-point",
+            "point to point",
+            "edsa carousel",
+            "provincial",
+            "uv express",
+            "airport bus",
+            "premium bus",
+        )
+        matched_exclusion = next(
+            (marker for marker in excluded_markers if marker in route_text),
+            None,
+        )
+        if matched_exclusion is not None:
+            return _unavailable_fare_range(
+                ride,
+                self,
+                quote,
+                extra_reasons=["known_different_tariff_service"],
+                note_override=(
+                    "Unavailable: route metadata identifies a service with a "
+                    "different or unverified tariff "
+                    f"({matched_exclusion})."
+                ),
+            )
+
+        fare_categories = getattr(self, "_fare_categories", {})
+        candidate_rules = [
+            (
+                scenario_id,
+                fare_categories.get(scenario_id)
+                if isinstance(fare_categories, dict)
+                else None,
+            )
+            for scenario_id in scenario_ids
+        ]
+        if any(not isinstance(rule, dict) for _, rule in candidate_rules):
+            return _unavailable_fare_range(
+                ride,
+                self,
+                quote,
+                extra_reasons=["candidate_fare_rule_missing"],
+            )
+
+        distance = self._road_distance_provider.distance_for_ride(ride)
+        if (
+            distance.meters is None
+            or isinstance(distance.meters, bool)
+            or not isinstance(distance.meters, (int, float))
+            or not math.isfinite(distance.meters)
+            or distance.meters <= 0
+        ):
+            return _unavailable_fare_range(
+                ride,
+                self,
+                quote,
+                distance_source=distance.source,
+                distance_status=distance.status,
+                extra_reasons=["distance_unavailable_or_invalid"],
+            )
+
+        distance_km = Decimal(str(distance.meters)) / Decimal(1000)
+        lower_scenario_km = max(
+            1,
+            int(distance_km.to_integral_value(rounding=ROUND_FLOOR)),
+        )
+        upper_scenario_km = max(
+            lower_scenario_km,
+            int(distance_km.to_integral_value(rounding=ROUND_CEILING)),
+        )
+        scenario_results: list[dict[str, object]] = []
+        for scenario_id, rule_value in candidate_rules:
+            if not isinstance(rule_value, dict):
+                continue
+            lower_quote = self.quote_distance(
+                scenario_id,
+                lower_scenario_km,
+            )
+            upper_quote = self.quote_distance(
+                scenario_id,
+                upper_scenario_km,
+            )
+            if lower_quote is None or upper_quote is None:
+                return _unavailable_fare_range(
+                    ride,
+                    self,
+                    quote,
+                    distance_source=distance.source,
+                    distance_status=distance.status,
+                    extra_reasons=[
+                        "candidate_fare_rule_does_not_cover_distance"
+                    ],
+                )
+            source = rule_value.get("source_document")
+            effective_date = rule_value.get("effective_date")
+            scenario_results.append(
+                {
+                    "id": scenario_id,
+                    "source_document": (
+                        source if isinstance(source, str) else None
+                    ),
+                    "effective_date": (
+                        effective_date
+                        if isinstance(effective_date, str)
+                        else None
+                    ),
+                    "applicable_area": (
+                        "Metro Manila"
+                        if mode == "bus"
+                        and isinstance(source, str)
+                        and "Metro Manila" in source
+                        else (
+                            "not stated in supplied source"
+                            if mode == "jeepney"
+                            else "not established"
+                        )
+                    ),
+                    "verification_status": rule_value.get(
+                        "verification_status"
+                    ),
+                    "lower_distance_scenario_km": lower_scenario_km,
+                    "upper_distance_scenario_km": upper_scenario_km,
+                    "regular_minimum": lower_quote["regular"],
+                    "regular_maximum": upper_quote["regular"],
+                    "discounted_fares": {
+                        passenger: {
+                            "minimum": lower_quote[passenger],
+                            "maximum": upper_quote[passenger],
+                        }
+                        for passenger in ("student", "senior", "pwd")
+                    },
+                }
+            )
+
+        if len(scenario_results) != len(scenario_ids):
+            return _unavailable_fare_range(
+                ride,
+                self,
+                quote,
+                distance_source=distance.source,
+                distance_status=distance.status,
+                extra_reasons=["candidate_fare_rule_missing"],
+            )
+
+        regular_minimum = min(
+            float(scenario["regular_minimum"])
+            for scenario in scenario_results
+        )
+        regular_maximum = max(
+            float(scenario["regular_maximum"])
+            for scenario in scenario_results
+        )
+        discounted_ranges = {
+            passenger: {
+                "minimum": min(
+                    float(
+                        scenario["discounted_fares"][passenger]["minimum"]
+                    )
+                    for scenario in scenario_results
+                ),
+                "maximum": max(
+                    float(
+                        scenario["discounted_fares"][passenger]["maximum"]
+                    )
+                    for scenario in scenario_results
+                ),
+            }
+            for passenger in ("student", "senior", "pwd")
+        }
+        policy_note = estimate_policy.get("description")
+        assumptions = [
+            "Vehicle class is unknown; the range spans every configured "
+            "candidate schedule for this broad mode.",
+            (
+                "Bus eligibility is assumed for ordinary/air-conditioned "
+                "PUB candidate schedules; the historical feed does not "
+                "verify city-bus eligibility."
+                if mode == "bus"
+                else "Jeepney eligibility is assumed for traditional and "
+                "modern/electric PUJ candidate schedules."
+            ),
+        ]
+        return {
+            "currency": "PHP",
+            "minimum": regular_minimum,
+            "maximum": regular_maximum,
+            "status": "provisional",
+            "availability_reasons": [],
+            "fare_basis": {
+                "passenger": "regular",
+                "discounts_included": False,
+                "method": "configured_candidate_schedule_scenarios",
+                "scenario_schedules": scenario_results,
+                "discounted_ranges": discounted_ranges,
+            },
+            "distance_source": distance.source,
+            "distance_status": distance.status,
+            "fractional_distance_method": estimate_policy[
+                "fractional_distance_method"
+            ],
+            "assumptions": assumptions,
+            "note": " ".join(
+                part
+                for part in (
+                    "Provisional estimated range only; not guaranteed to "
+                    "contain the actual fare.",
+                    str(policy_note) if policy_note else "",
+                    self._distance_source_note(distance.source),
+                    "Fare schedule verification status is preserved per "
+                    "candidate and has not been upgraded.",
+                )
+                if part
+            ),
+        }
 
     def quote(self, ride: Ride) -> dict[str, object] | None:
         if ride.route.mode in ("lrt1", "lrt2"):
@@ -760,7 +1245,85 @@ class FareCalculator:
             if not isinstance(rule, dict) or rule.get("verified") is not True:
                 return None
             return self._station_quote(rule, ride)
-        return None
+        fare_class = ride.route.fare_class
+        if fare_class not in ROUTING_FARE_CLASSES_BY_MODE.get(
+            ride.route.mode, frozenset()
+        ):
+            return self._unavailable_road_quote(
+                "unavailable_unknown_vehicle_classification",
+                "Fare unavailable: vehicle classification is unknown or unsupported.",
+            )
+        distance = self._road_distance_provider.distance_for_ride(ride)
+        if distance.meters is None:
+            return self._unavailable_road_quote(
+                "unavailable_distance",
+                f"Fare unavailable: road distance is unavailable ({distance.status}).",
+                distance_source=distance.source,
+                distance_status=distance.status,
+            )
+        distance_km = Decimal(str(distance.meters)) / Decimal(1000)
+        quote = self.quote_distance(fare_class, distance_km)
+        if quote is None:
+            fractional_kilometer = (
+                distance_km != distance_km.to_integral_value()
+            )
+            note = (
+                "Fare unavailable: existing fare rules do not define "
+                "fractional-kilometre charging."
+                if fractional_kilometer
+                else "Fare unavailable: the applicable fare rule or distance is invalid."
+            )
+            note += " " + self._distance_source_note(distance.source)
+            return self._unavailable_road_quote(
+                "unavailable_fractional_kilometer_rule"
+                if fractional_kilometer
+                else "unavailable_fare_rule",
+                note,
+                distance_source=distance.source,
+                distance_status=distance.status,
+            )
+        quote.update(
+            {
+                "distance_source": distance.source,
+                "distance_status": distance.status,
+                "fare_status": "available",
+                "distance_note": (
+                    self._distance_source_note(distance.source)
+                ),
+            }
+        )
+        return quote
+
+    @staticmethod
+    def _distance_source_note(source: str) -> str:
+        if source == "historical_gtfs_shape":
+            return (
+                "Distance follows historical GTFS shape geometry; it does "
+                "not verify current operated roads or service."
+            )
+        return (
+            "OSRM driving distance is an approximation and may differ from "
+            "the actual bus or jeepney route."
+        )
+
+    @staticmethod
+    def _unavailable_road_quote(
+        fare_status: str,
+        note: str,
+        *,
+        distance_source: str = "unavailable",
+        distance_status: str = "not_calculated",
+    ) -> dict[str, object]:
+        return {
+            "regular": None,
+            "student": None,
+            "senior": None,
+            "pwd": None,
+            "distance_source": distance_source,
+            "distance_status": distance_status,
+            "fare_status": fare_status,
+            "distance_note": note,
+        }
 
     def quote_distance(
         self, fare_class: str | None, distance_km: object
@@ -903,6 +1466,7 @@ def _ride_response(
         "fare_class": ride.route.fare_class,
         "boarding_stop": _stop_response(ride.stops[0]),
         "alighting_stop": _stop_response(ride.stops[-1]),
+        "stops": [_stop_response(stop) for stop in ride.stops],
         "stop_count": len(ride.stops) - 1,
         "estimated_minutes": estimate[0] if estimate is not None else None,
         "wait_minutes": (
@@ -940,6 +1504,62 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
         + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(lon_delta / 2) ** 2
     )
     return 2 * 6371000 * math.asin(math.sqrt(min(1.0, a)))
+
+
+def _osrm_route_distance(
+    payload: object,
+    coordinates: tuple[tuple[float, float], ...],
+) -> float:
+    if not isinstance(payload, dict) or payload.get("code") != "Ok":
+        raise _DistanceUnavailable("invalid_response")
+    routes = payload.get("routes")
+    waypoints = payload.get("waypoints")
+    if (
+        not isinstance(routes, list)
+        or not routes
+        or not isinstance(routes[0], dict)
+        or not isinstance(waypoints, list)
+        or len(waypoints) != len(coordinates)
+    ):
+        raise _DistanceUnavailable("invalid_response")
+    distance = routes[0].get("distance")
+    if (
+        isinstance(distance, bool)
+        or not isinstance(distance, (int, float))
+        or not math.isfinite(distance)
+        or distance <= 0
+    ):
+        raise _DistanceUnavailable("invalid_distance")
+    for (longitude, latitude), waypoint in zip(coordinates, waypoints):
+        if not isinstance(waypoint, dict):
+            raise _DistanceUnavailable("invalid_response")
+        location = waypoint.get("location")
+        if (
+            not isinstance(location, list)
+            or len(location) != 2
+            or any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in location
+            )
+        ):
+            raise _DistanceUnavailable("invalid_response")
+        snapped_longitude, snapped_latitude = location
+        if (
+            not -180 <= snapped_longitude <= 180
+            or not -90 <= snapped_latitude <= 90
+        ):
+            raise _DistanceUnavailable("invalid_response")
+        snap_distance = haversine_meters(
+            latitude,
+            longitude,
+            snapped_latitude,
+            snapped_longitude,
+        )
+        if snap_distance > MAX_SHAPE_STOP_DISTANCE_METERS:
+            raise _DistanceUnavailable("waypoint_snap_too_far")
+    return float(distance)
 
 
 def _decimal_or_none(value: object) -> Decimal | None:
@@ -1333,21 +1953,45 @@ def _build_rides(
 
     rides_by_origin: dict[str, list[Ride]] = defaultdict(list)
     seen_segments: set[tuple[str, tuple[str, ...]]] = set()
+    segment_shapes: dict[
+        tuple[str, tuple[str, ...]], tuple[tuple[float, float], ...]
+    ] = {}
+    segment_positions: dict[tuple[str, tuple[str, ...]], int] = {}
     for (route_id, pattern), trip_ids in patterns.items():
         route = routes[route_id]
-        pattern_shape_ids = {
-            trip_shapes[trip_id]
-            for trip_id in trip_ids
-            if trip_shapes.get(trip_id)
-        }
+        pattern_shape_ids = {trip_shapes.get(trip_id) for trip_id in trip_ids}
         for start in range(len(pattern) - 1):
             for end in range(start + 1, len(pattern)):
                 stop_ids = pattern[start : end + 1]
                 segment_key = (route_id, stop_ids)
+                ride_stops = tuple(stops[stop_id] for stop_id in stop_ids)
+                shape_geometry = ()
+                if len(pattern_shape_ids) == 1 and None not in pattern_shape_ids:
+                    shape_id = next(iter(pattern_shape_ids))
+                    shape = shapes.get(shape_id)
+                    if shape is not None:
+                        shape_geometry = _slice_shape(shape, ride_stops)
                 if segment_key in seen_segments:
+                    previous_shape = segment_shapes[segment_key]
+                    if (
+                        not previous_shape
+                        or not shape_geometry
+                        or previous_shape != shape_geometry
+                    ):
+                        origin_rides = rides_by_origin[stop_ids[0]]
+                        position = segment_positions[segment_key]
+                        previous_ride = origin_rides[position]
+                        origin_rides[position] = Ride(
+                            previous_ride.route,
+                            previous_ride.stops,
+                            (),
+                            "unavailable",
+                            previous_ride.schedules,
+                        )
+                        segment_shapes[segment_key] = ()
                     continue
                 seen_segments.add(segment_key)
-                ride_stops = tuple(stops[stop_id] for stop_id in stop_ids)
+                segment_shapes[segment_key] = shape_geometry
                 schedules = []
                 for trip_id in trip_ids:
                     ordered_times = sorted(stop_times[trip_id])
@@ -1385,12 +2029,7 @@ def _build_rides(
                             frequencies,
                         )
                     )
-                shape_geometry = ()
-                if len(pattern_shape_ids) == 1:
-                    shape_id = next(iter(pattern_shape_ids))
-                    shape = shapes.get(shape_id)
-                    if shape is not None:
-                        shape_geometry = _slice_shape(shape, ride_stops)
+                segment_positions[segment_key] = len(rides_by_origin[stop_ids[0]])
                 rides_by_origin[stop_ids[0]].append(
                     Ride(
                         route,
@@ -1415,40 +2054,84 @@ def _slice_shape(
         for first, second in zip(shape, shape[1:])
     ):
         return ()
-    matched_points = []
-    for stop in ride_stops:
-        closest_index = min(
-            range(len(shape)),
-            key=lambda index: haversine_meters(
-                stop.latitude,
-                stop.longitude,
-                shape[index][0],
-                shape[index][1],
-            ),
-        )
-        distance = haversine_meters(
-            stop.latitude,
-            stop.longitude,
-            shape[closest_index][0],
-            shape[closest_index][1],
-        )
-        if distance > MAX_SHAPE_STOP_DISTANCE_METERS:
-            return ()
-        matched_points.append(closest_index)
 
-    ascending = all(
-        first <= second for first, second in zip(matched_points, matched_points[1:])
-    )
-    descending = all(
-        first >= second for first, second in zip(matched_points, matched_points[1:])
-    )
-    if not ascending and not descending:
+    def unique_ordered_matches(
+        candidate_shape: tuple[tuple[float, float], ...],
+    ) -> tuple[int, ...] | None:
+        candidates: list[list[int]] = []
+        for stop in ride_stops:
+            matches = [
+                index
+                for index, (latitude, longitude) in enumerate(candidate_shape)
+                if haversine_meters(
+                    stop.latitude,
+                    stop.longitude,
+                    latitude,
+                    longitude,
+                )
+                <= MAX_SHAPE_STOP_DISTANCE_METERS
+            ]
+            if not matches:
+                return None
+            candidates.append(matches)
+
+        counts_by_step: list[dict[int, int]] = [
+            {index: 1 for index in candidates[0]}
+        ]
+        parents_by_step: list[dict[int, int | None]] = [
+            {index: None for index in candidates[0]}
+        ]
+        for stop_candidates in candidates[1:]:
+            previous_counts = counts_by_step[-1]
+            previous_indexes = sorted(previous_counts)
+            prefix_counts = [0]
+            for index in previous_indexes:
+                prefix_counts.append(
+                    min(2, prefix_counts[-1] + previous_counts[index])
+                )
+            step_counts: dict[int, int] = {}
+            step_parents: dict[int, int | None] = {}
+            for index in stop_candidates:
+                prefix_index = bisect_left(previous_indexes, index)
+                path_count = prefix_counts[prefix_index]
+                if path_count == 0:
+                    continue
+                step_counts[index] = path_count
+                if path_count == 1:
+                    step_parents[index] = next(
+                        previous
+                        for previous in previous_indexes[:prefix_index]
+                        if previous_counts[previous] == 1
+                    )
+                else:
+                    step_parents[index] = None
+            if not step_counts:
+                return None
+            counts_by_step.append(step_counts)
+            parents_by_step.append(step_parents)
+
+        final_counts = counts_by_step[-1]
+        if sum(final_counts.values()) != 1:
+            return None
+        current = next(index for index, count in final_counts.items() if count == 1)
+        matches = [current]
+        for step in range(len(parents_by_step) - 1, 0, -1):
+            parent = parents_by_step[step][current]
+            if parent is None:
+                return None
+            current = parent
+            matches.append(current)
+        return tuple(reversed(matches))
+
+    candidates_by_direction = []
+    for candidate_shape in (shape, tuple(reversed(shape))):
+        matched = unique_ordered_matches(candidate_shape)
+        if matched is not None:
+            candidates_by_direction.append((candidate_shape, matched))
+    if len(candidates_by_direction) != 1:
         return ()
-    if matched_points[0] == matched_points[-1]:
-        return ()
-    start, end = sorted((matched_points[0], matched_points[-1]))
-    points = shape[start : end + 1]
-    return tuple(reversed(points)) if descending else points
+    candidate_shape, matched = candidates_by_direction[0]
+    return candidate_shape[matched[0] : matched[-1] + 1]
 
 
 def _cors_origins(environment: str) -> tuple[str, ...]:
@@ -1645,12 +2328,20 @@ def create_server(
                 itinerary_legs = itinerary["rides"]
                 rides = _rides_from_response(transit_data, itinerary)
                 fare_quotes = [fare_calculator.quote(ride) for ride in rides]
+                leg_fare_ranges = [
+                    fare_calculator.fare_range_for_ride(ride, quote)
+                    for ride, quote in zip(rides, fare_quotes)
+                ]
                 fares_by_passenger = {
                     passenger: _sum_known_fares(fare_quotes, passenger)
                     for passenger in ("regular", "student", "senior", "pwd")
                 }
                 legs = []
-                for leg, quote in zip(itinerary_legs, fare_quotes):
+                for leg, quote, fare_range in zip(
+                    itinerary_legs,
+                    fare_quotes,
+                    leg_fare_ranges,
+                ):
                     legs.append(
                         {
                             **leg,
@@ -1678,9 +2369,85 @@ def create_server(
                                     if quote
                                     else None
                                 ),
+                                **(
+                                    {
+                                        key: quote[key]
+                                        for key in (
+                                            "distance_source",
+                                            "distance_status",
+                                            "fare_status",
+                                            "distance_note",
+                                        )
+                                        if quote is not None and key in quote
+                                    }
+                                ),
+                                "fare_range": fare_range,
                             },
                         }
                     )
+                road_fare_ranges = [
+                    fare_range
+                    for ride, fare_range in zip(rides, leg_fare_ranges)
+                    if ride.route.mode in ("bus", "jeepney")
+                ]
+                route_fare_range = (
+                    _sum_fare_ranges(leg_fare_ranges)
+                    if road_fare_ranges
+                    else None
+                )
+                if road_fare_ranges and route_fare_range is None:
+                    route_fare_range = {
+                        "currency": "PHP",
+                        "minimum": None,
+                        "maximum": None,
+                        "status": "unavailable",
+                        "availability_reasons": list(
+                            dict.fromkeys(
+                                reason
+                                for fare_range in leg_fare_ranges
+                                for reason in fare_range.get(
+                                    "availability_reasons", []
+                                )
+                            )
+                        ),
+                        "fare_basis": {
+                            "passenger": "regular",
+                            "discounts_included": False,
+                            "legs": [
+                                fare_range["fare_basis"]
+                                for fare_range in leg_fare_ranges
+                            ],
+                        },
+                        "distance_source": (
+                            leg_fare_ranges[0]["distance_source"]
+                            if all(
+                                fare_range["distance_source"]
+                                == leg_fare_ranges[0]["distance_source"]
+                                for fare_range in leg_fare_ranges
+                            )
+                            else "multiple"
+                        ),
+                        "distance_status": "unavailable",
+                        "note": (
+                            "Unavailable: every transit leg must have a "
+                            "supported regular-fare range; partial totals are "
+                            "not returned."
+                        ),
+                    }
+                elif not road_fare_ranges:
+                    route_fare_range = {
+                        "currency": "PHP",
+                        "minimum": None,
+                        "maximum": None,
+                        "status": "not_applicable",
+                        "fare_basis": {
+                            "passenger": "regular",
+                            "discounts_included": False,
+                        },
+                        "distance_source": "not_applicable",
+                        "distance_status": "not_required",
+                        "note": "This field reports road-mode fare ranges only.",
+                    }
                 ride_minutes = [
                     leg.get("estimated_minutes")
                     for leg in itinerary_legs
@@ -1716,6 +2483,7 @@ def create_server(
                     ),
                     "total_fare": fares_by_passenger["regular"],
                     "fares_by_passenger": fares_by_passenger,
+                    "fare_range": route_fare_range,
                     "legs": legs,
                     "data_source": DATA_SOURCE,
                     "feed_vintage": DATA_VINTAGE,
@@ -1766,6 +2534,150 @@ def _sum_known_fares(
     ):
         return None
     return sum(value for value in values if isinstance(value, (int, float)))
+
+
+def _unavailable_fare_range(
+    ride: Ride,
+    calculator: FareCalculator,
+    quote: dict[str, object] | None,
+    *,
+    distance_source: str | None = None,
+    distance_status: str | None = None,
+    extra_reasons: list[str] | None = None,
+    note_override: str | None = None,
+) -> dict[str, object]:
+    is_road_mode = ride.route.mode in ("bus", "jeepney")
+    if not is_road_mode:
+        return {
+            "currency": "PHP",
+            "minimum": None,
+            "maximum": None,
+            "status": "not_applicable",
+            "fare_basis": {
+                "passenger": "regular",
+                "discounts_included": False,
+            },
+            "distance_source": "not_applicable",
+            "distance_status": "not_required",
+            "note": "This field reports road-mode fare ranges only.",
+        }
+
+    mode = ride.route.mode
+    fare_basis = calculator.fare_range_basis(
+        mode,
+        getattr(ride.route, "fare_class", None),
+    )
+    if mode == "bus":
+        availability_reasons = [
+            "route_service_eligibility_unverified",
+            "fare_source_current_applicability_unverified",
+            "fractional_kilometer_rule_unresolved",
+        ]
+        note = (
+            "Unavailable: this broad bus mode does not verify city-bus "
+            "eligibility or establish the applicable fare schedule."
+        )
+    else:
+        availability_reasons = [
+            "fare_source_current_applicability_unverified",
+            "geographic_scope_unstated",
+            "fractional_kilometer_rule_unresolved",
+        ]
+        note = (
+            "Unavailable: the applicable jeepney schedule and geographic "
+            "scope are not verified."
+        )
+
+    if ride.geometry_source == "gtfs_shape" and ride.geometry:
+        if distance_source in (None, "unavailable"):
+            distance_source = "historical_gtfs_shape"
+        if distance_status in (None, "not_calculated"):
+            distance_status = "available"
+        note += (
+            " Historical GTFS shape distance is available but does not verify "
+            "current operated roads or service."
+        )
+    elif (
+        quote is not None
+        and distance_source is None
+        and distance_status is None
+    ):
+        source = quote.get("distance_source")
+        status = quote.get("distance_status")
+        if isinstance(source, str):
+            distance_source = source
+        if isinstance(status, str):
+            distance_status = status
+    if distance_source is None:
+        distance_source = "unavailable"
+    if distance_status is None:
+        distance_status = "not_calculated"
+    if note_override is not None:
+        note = note_override
+    elif "fractional_kilometer_rule_unresolved" in availability_reasons:
+        note += " Unresolved fractional-kilometre charging."
+    if "distance_unavailable_or_invalid" in (extra_reasons or []):
+        note += f" Distance is unavailable or invalid ({distance_status})."
+    if extra_reasons:
+        availability_reasons.extend(extra_reasons)
+
+    return {
+        "currency": "PHP",
+        "minimum": None,
+        "maximum": None,
+        "status": "unavailable",
+        "availability_reasons": availability_reasons,
+        "fare_basis": fare_basis,
+        "distance_source": distance_source,
+        "distance_status": distance_status,
+        "note": note,
+    }
+
+
+def _sum_fare_ranges(
+    ranges: list[dict[str, object]],
+) -> dict[str, object] | None:
+    if not ranges or any(
+        fare_range.get("status") not in ("available", "provisional")
+        or isinstance(fare_range.get("minimum"), bool)
+        or not isinstance(fare_range.get("minimum"), (int, float))
+        or not math.isfinite(float(fare_range["minimum"]))
+        or isinstance(fare_range.get("maximum"), bool)
+        or not isinstance(fare_range.get("maximum"), (int, float))
+        or not math.isfinite(float(fare_range["maximum"]))
+        or float(fare_range["minimum"]) > float(fare_range["maximum"])
+        for fare_range in ranges
+    ):
+        return None
+    is_provisional = any(
+        item.get("status") == "provisional" for item in ranges
+    )
+    return {
+        "currency": "PHP",
+        "minimum": sum(float(item["minimum"]) for item in ranges),
+        "maximum": sum(float(item["maximum"]) for item in ranges),
+        "status": "provisional" if is_provisional else "available",
+        "fare_basis": {
+            "passenger": "regular",
+            "discounts_included": False,
+            "legs": [item["fare_basis"] for item in ranges],
+        },
+        "distance_source": (
+            ranges[0]["distance_source"]
+            if all(
+                item.get("distance_source") == ranges[0].get("distance_source")
+                for item in ranges
+            )
+            else "multiple"
+        ),
+        "distance_status": "available",
+        "note": (
+            "Sum of complete per-leg regular-fare ranges; provisional "
+            "estimates are not guaranteed to contain the actual fare."
+            if is_provisional
+            else "Sum of exact supported per-leg regular fares."
+        ),
+    }
 
 
 def _rides_from_response(

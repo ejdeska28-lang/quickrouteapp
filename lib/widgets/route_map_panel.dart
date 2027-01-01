@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../core/map_config.dart';
 import '../core/trip_state.dart';
 import 'carto_map_surface.dart';
+import 'rail_station_map_marker.dart';
 
 class RouteMapPanel extends StatefulWidget {
   const RouteMapPanel({
@@ -40,6 +41,7 @@ class RouteMapPanel extends StatefulWidget {
 
 class _RouteMapPanelState extends State<RouteMapPanel> {
   bool _mapReady = false;
+  double _mapZoom = MapConfig.initialZoom;
   final ValueNotifier<int> _cameraRevision = ValueNotifier(0);
 
   LatLng? get origin => widget.origin;
@@ -55,8 +57,17 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
   VoidCallback? get onMapReady => widget.onMapReady;
 
   @override
+  void initState() {
+    super.initState();
+    _mapZoom = initialZoom ?? MapConfig.initialZoom;
+  }
+
+  @override
   void didUpdateWidget(covariant RouteMapPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialZoom != widget.initialZoom) {
+      _mapZoom = initialZoom ?? MapConfig.initialZoom;
+    }
     final pathChanged =
         _pathSignature(oldWidget.routePoints, oldWidget.legs) !=
         _pathSignature(widget.routePoints, widget.legs);
@@ -82,9 +93,12 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
     onMapReady?.call();
   }
 
-  void _handleCameraChanged(LatLng center) {
+  void _handleCameraChanged(LatLng center, double zoom) {
     if (!mounted) return;
     onCameraChanged?.call(center);
+    final detailLevelChanged = (_mapZoom >= 15) != (zoom >= 15);
+    _mapZoom = zoom;
+    if (detailLevelChanged) setState(() {});
     _cameraRevision.value++;
   }
 
@@ -246,6 +260,9 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
   Widget build(BuildContext context) {
     final styleUrl = MapConfig.cartoStyleUrl;
     final tripState = QuickRouteScope.maybeOf(context);
+    final showStationLayer =
+        tripState != null && !tripState.simpleMap && _mapZoom >= 15;
+    final railStations = tripState?.railStations ?? const [];
     final otherRoutes = tripState == null
         ? const <DemoRoute>[]
         : tripState.routes
@@ -304,7 +321,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             northEast: MapConfig.bounds.northEast,
             initialCameraFit: initialCameraFit,
             mapController: mapController,
-            onCameraMove: _handleCameraChanged,
+            onCameraMove: (center) => _handleCameraChanged(center, _mapZoom),
             onMapReady: _handleMapReady,
             lines: [
               for (final route in otherRoutes)
@@ -413,6 +430,12 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             onMapClick: onTap,
           ),
           Positioned.fill(child: _cartoMarkerOverlay(tripState, ridingLegs)),
+          if (showStationLayer)
+            const Positioned(
+              left: 8,
+              bottom: 40,
+              child: RailStationMapLegend(),
+            ),
           Align(
             alignment: Alignment.bottomRight,
             child: IgnorePointer(
@@ -447,7 +470,8 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
         minZoom: MapConfig.minZoom,
         maxZoom: MapConfig.maxZoom,
         onTap: (_, point) => onTap?.call(point),
-        onPositionChanged: (camera, _) => _handleCameraChanged(camera.center),
+        onPositionChanged: (camera, _) =>
+            _handleCameraChanged(camera.center, camera.zoom),
         onMapReady: _handleMapReady,
       ),
       children: [
@@ -543,6 +567,17 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
           ),
         MarkerLayer(
           markers: [
+            if (showStationLayer)
+              for (final station in railStations)
+                Marker(
+                  point: station.location,
+                  width: 20,
+                  height: 20,
+                  child: RailStationMapMarker(
+                    key: ValueKey('rail-station-${station.id}'),
+                    name: station.name,
+                  ),
+                ),
             if (origin case final point?)
               Marker(
                 point: point,
@@ -552,7 +587,6 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                 child: _MapPin(
                   label: 'A',
                   placeName: tripState?.originPlace?.name ?? 'Starting point',
-                  outlined: true,
                 ),
               ),
             if (destination case final point?)
@@ -600,6 +634,8 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                 ],
           ],
         ),
+        if (showStationLayer)
+          const Positioned(left: 8, bottom: 40, child: RailStationMapLegend()),
         Align(
           alignment: Alignment.bottomRight,
           child: IgnorePointer(
@@ -716,50 +752,49 @@ class _StopMarker extends StatelessWidget {
 }
 
 class _MapPin extends StatelessWidget {
-  const _MapPin({
-    this.outlined = false,
-    required this.label,
-    required this.placeName,
-  });
+  const _MapPin({required this.label, required this.placeName});
 
-  final bool outlined;
   final String label;
   final String placeName;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Point $label, $placeName',
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ExcludeSemantics(
-          child: _PlaceLabel(marker: label, name: placeName),
-        ),
-        const SizedBox(height: 4),
-        Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: outlined ? Colors.white : const Color(0xFF7A1226),
-            shape: BoxShape.circle,
-            border: Border.all(color: const Color(0xFF7A1226), width: 3),
-            boxShadow: const [
-              BoxShadow(color: Color(0x33000000), blurRadius: 6),
-            ],
+  Widget build(BuildContext context) {
+    final color = _endpointColor(label);
+    return Semantics(
+      label: 'Point $label, $placeName',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ExcludeSemantics(
+            child: _PlaceLabel(marker: label, name: placeName),
           ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: outlined ? const Color(0xFF7A1226) : Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
+          const SizedBox(height: 4),
+          Container(
+            key: ValueKey('route-map-endpoint-pin-$label'),
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 3),
+              boxShadow: const [
+                BoxShadow(color: Color(0x33000000), blurRadius: 6),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class _PlaceLabel extends StatelessWidget {
@@ -769,32 +804,61 @@ class _PlaceLabel extends StatelessWidget {
   final String name;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Point $marker, $name',
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFF7A1226)),
-        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4)],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Text(
-          '$marker · $name',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Color(0xFF35252A),
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
+  Widget build(BuildContext context) {
+    final color = _endpointColor(marker);
+    return Semantics(
+      label: 'Point $marker, $name',
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color),
+          boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4)],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  marker,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFF35252A),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
+
+Color _endpointColor(String marker) =>
+    marker == 'A' ? const Color(0xFF00695C) : const Color(0xFFB54708);
 
 class _MapWaypoint extends StatelessWidget {
   const _MapWaypoint();

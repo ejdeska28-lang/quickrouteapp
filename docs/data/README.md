@@ -117,17 +117,27 @@ they keep the itinerary's boarding and alighting stops but do not draw a
 transit polyline. These limits validate data consistency; they do not verify
 that a historical path is currently operated.
 
+The optional map-detail overlay uses the 16 stop records whose names end in
+`LRT` as station markers. It is a historical, Manila-only subset from the
+2013–2015 feed, not a complete or current station directory; the extra names
+and locations are not evidence of present-day service or coverage. The overlay
+is shown only when Simple Map is off and the map is zoomed in, and its legend
+identifies the source limitation.
+
 The two rail records are only the portions represented in this Manila subset:
 12 LRT-1 stops from Vito Cruz through R. Papa, and 4 LRT-2 stops from Recto
 through V. Mapa. They are not full-line station coverage. The feed contains no
 UV Express service and does not distinguish modern from traditional jeepneys
 or ordinary from air-conditioned buses. Road itineraries without a verified
-`fare_class` keep their route but report the fare as unavailable; the planner
-must not guess a cheaper class. `fare_config.json` records the submitted LTFRB
-guides effective 2026-09-28, but current applicability has not been
-independently verified. Whole-kilometer fares are calculated only within the
-published table range; fractional-kilometer charging is unresolved. UV Express
-rates are reference-only and are not enabled for route generation.
+`fare_class` keep their route and scalar passenger fares unavailable; the
+planner must not guess a cheaper class. Where a valid road distance exists,
+`fare_range` can show an explicitly provisional range across the configured
+candidate schedules. `fare_config.json` records the submitted LTFRB guides
+effective 2026-09-28, but current applicability has not been independently
+verified. Fractional-kilometer charging is unresolved; the separate range
+policy brackets adjacent whole-kilometer scenario calculations and is not an
+official charging rule. UV Express rates are reference-only and are not
+enabled for route generation or fare ranges.
 
 ## Processing history and unresolved provenance
 

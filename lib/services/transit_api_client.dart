@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
+import '../data/transit_fare_rules.dart';
+
 enum TransitMode { lrt1, lrt2, bus, jeepney }
 
 class TransitStop {
@@ -131,6 +133,7 @@ class TransitApiFareQuote {
     required this.effectiveDate,
     required this.note,
     required this.verificationStatus,
+    this.fareRange,
   });
 
   final Map<String, double> faresByPassenger;
@@ -138,6 +141,7 @@ class TransitApiFareQuote {
   final String? effectiveDate;
   final String? note;
   final String? verificationStatus;
+  final FareRange? fareRange;
 
   factory TransitApiFareQuote.fromJson(Map<String, dynamic> json) {
     final faresValue = _objectField(json, 'fares_by_passenger');
@@ -155,6 +159,9 @@ class TransitApiFareQuote {
       effectiveDate: _optionalStringField(json, 'effective_date'),
       note: _optionalStringField(json, 'note'),
       verificationStatus: _optionalStringField(json, 'verification_status'),
+      fareRange: json['fare_range'] == null
+          ? null
+          : FareRange.fromJson(_objectField(json, 'fare_range')),
     );
   }
 }
@@ -193,6 +200,7 @@ class TransitApiRoute {
     required this.totalFare,
     required this.faresByPassenger,
     required this.rides,
+    this.fareRange,
   });
 
   final String id;
@@ -205,6 +213,7 @@ class TransitApiRoute {
   final double? totalFare;
   final Map<String, double> faresByPassenger;
   final List<TransitRide> rides;
+  final FareRange? fareRange;
 
   factory TransitApiRoute.fromJson(Map<String, dynamic> json) {
     final ridesValue = json['legs'];
@@ -268,6 +277,9 @@ class TransitApiRoute {
       egressWalkingDistanceMeters: egressWalkingValue as int?,
       totalFare: totalValue == null ? null : (totalValue as num).toDouble(),
       faresByPassenger: Map.unmodifiable(fares),
+      fareRange: json['fare_range'] == null
+          ? null
+          : FareRange.fromJson(_objectField(json, 'fare_range')),
       rides: List.unmodifiable(
         ridesValue.map(
           (ride) => TransitRide.fromJson(_objectValue(ride, 'ride')),

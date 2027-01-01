@@ -56,6 +56,81 @@ shape whose ordered stop matches are within 200 metres and whose consecutive
 shape points are no more than 5 kilometres apart. A usable shape is returned
 as `gtfs_shape`; clients must not turn stop coordinates into a transit
 polyline when geometry is unavailable.
+Each leg also includes `stops`, the ordered GTFS stops for that boarding
+segment, in addition to the existing `boarding_stop` and `alighting_stop`
+fields. Existing `route_id`, `route_name`, `route_long_name`, and `mode` fields
+identify the source route; route names and historical stop order are not proof
+of current service.
+
+Road-leg fares use a separate distance calculation and never use the displayed
+stop-to-stop straight-line estimate. For a bus or jeepney with an explicit
+supported `fare_class`, the backend first measures the corresponding segment of
+a GTFS shape only when every trip in the exact ordered stop pattern has the
+same shape and the ordered stops have one unambiguous, direction-consistent
+match. A fare quote identifies this distance as
+`distance_source: "historical_gtfs_shape"`; this is historical feed geometry,
+not verified current vehicle routing. If there is no usable shape, the backend
+can request the OSRM driving route through every ordered transit stop. Such a
+quote identifies `distance_source: "osrm_driving_approximation"` and is only a
+road-distance approximation, not the actual bus or jeepney path. OSRM waypoint
+snaps more than 200 metres from a GTFS stop are rejected. The 200-metre limit
+reuses the existing GTFS shape/stop correspondence threshold.
+
+For road legs, `fare_quote.distance_status` reports `available` or an
+unavailability reason such as `missing_configuration`, `routing_failure`,
+`invalid_response`, `invalid_distance`, or `waypoint_snap_too_far`.
+`fare_quote.fare_status` identifies whether the fare is `available` or
+unavailable because of distance, unsupported vehicle classification, an
+unsupported fare rule, or unresolved fractional-kilometre charging.
+`fare_quote.distance_note` explains the historical or approximate basis and
+limitations. The existing scalar `fares_by_passenger` fields are unchanged:
+road fares remain null when the route has no explicit supported `fare_class`,
+the fare rule is unsupported, or its distance is not a whole kilometre.
+Passenger fare maps remain objects, and a scalar route total is null if any
+leg fare is unavailable.
+
+Road legs and routes also include an additive `fare_range` object with
+`currency`, `minimum`, `maximum`, `status`, `fare_basis`, `distance_source`,
+`distance_status`, `availability_reasons`, and `note`. An eligible road leg
+with a valid measured distance can have `status: "provisional"` even when its
+scalar fare is unavailable. It spans the configured candidate schedules:
+ordinary and air-conditioned PUB for `bus`, or traditional and modern/electric
+PUJ for `jeepney`. It does not infer a class for the route. `fare_basis`
+identifies each candidate's source document, configured effective date,
+applicable-area metadata, preserved verification status, and its own regular
+and discounted scenario outputs. The top-level `minimum` and `maximum` are
+regular-passenger amounts; `fare_basis.discounted_ranges` separately exposes
+the configured student, senior, and PWD calculations and does not change the
+regular range.
+
+Fractional-kilometre charging remains unresolved. For numeric ranges only, the
+backend calculates each candidate with the existing fare calculator at the
+adjacent whole-kilometre scenario inputs (`max(1, floor(distance_km))` and
+`ceil(distance_km)`) and uses the lowest and highest scenario results as a
+provisional bracket. This is an estimate method, not an official rounding or
+charging rule, and is disclosed by `fractional_distance_method` and the
+`road_fare_range_estimation` entry in `fare_config.json`. The bracket is not
+guaranteed to contain the actual fare.
+
+Broad bus eligibility is not established by the historical feed. A bus range
+therefore exposes the assumption that ordinary/air-conditioned PUB schedules
+apply; route metadata that explicitly identifies P2P, provincial, EDSA
+Carousel, UV Express, airport, or premium bus service is excluded and remains
+unavailable. The historical feed also does not establish current operation or
+exact road paths. `historical_gtfs_shape` is historical geometry, while
+`osrm_driving_approximation` is a road-distance approximation, not transit
+geometry or fare distance.
+
+Route-level ranges sum complete per-leg ranges only. A supported exact rail
+fare can be combined with a road estimate; if any transit leg is unavailable,
+the whole-route range is null rather than a partial total. Rail-only
+route-level ranges retain `status: "not_applicable"`. These candidate schedules
+retain their configured verification statuses; the repository does not include
+the original LTFRB guide images and the supplied metadata does not establish
+current applicability or all route eligibility. Ranges are estimates, not
+guaranteed fare quotes. Test-only synthetic fixture values remain isolated in
+backend tests and are not enabled by `/plan`, an environment variable, or
+production configuration.
 
 Errors use:
 
@@ -80,6 +155,14 @@ or data failures. Request bodies are capped at 16 KiB.
 - `QUICKROUTE_MAX_SNAP_DISTANCE_METERS` defaults to `1000`. An origin or
   destination farther than this distance from every stop in the loaded GTFS
   feed returns `422` with error code `outside_supported_area`.
+- `QUICKROUTE_OSRM_DRIVING_URL` is an optional server-side HTTP(S) URL for an
+  OSRM service. The backend appends `/route/v1/driving/{coordinates}` and uses
+  the returned route distance only after validating every snapped waypoint.
+  Configure this variable in Render's environment for the
+  `quickroute-transit-api` service to enable OSRM fallback fares. Without it,
+  road fares requiring OSRM remain unavailable; no public OSRM endpoint is
+  hardcoded. OSRM requests time out after 5 seconds and successful distances
+  are cached in memory per ordered stop coordinates and configured URL.
 
 The transit feed is the circa 2013–2015 Sakay.ph / DOTC GTFS data. Responses
 must be disclosed as estimates and are not real-time schedule information.

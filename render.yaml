@@ -12,5 +12,7 @@ services:
         value: production
       - key: QUICKROUTE_CORS_ORIGINS
         sync: false
+      - key: QUICKROUTE_OSRM_DRIVING_URL
+        sync: false
       - key: PYTHON_VERSION
         value: 3.12.3

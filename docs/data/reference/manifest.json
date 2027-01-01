@@ -28,8 +28,8 @@
     "No road geometry for jeepney/bus routes (only 5 shapes: LRT-1, LRT-2 and one jeepney route)",
     "No UV Express routes",
     "No fares in GTFS; fare_config.json records the supplied LTFRB guides effective 2026-09-28 and LRT fare tables; current applicability of road fares has not been independently verified",
-    "Road fare_class is unset for existing routes because the feed cannot distinguish traditional from modern/electric PUJ or ordinary from air-conditioned PUB; those itineraries remain available with fare unavailable",
-    "Fractional-kilometer charging is unresolved; whole-kilometer road fares are limited to the published table distances",
+    "Road fare_class is unset for existing routes because the feed cannot distinguish traditional from modern/electric PUJ or ordinary from air-conditioned PUB; scalar passenger fares remain unavailable, while valid measured distances may produce provisional candidate-schedule fare ranges",
+    "Fractional-kilometer charging is unresolved; provisional ranges bracket configured whole-kilometer scenario calculations and do not claim an official charging or rounding rule",
     "UV Express rates are reference-only; no verified UV Express routes, minimum fare, fractional-distance rule, or rounding rule are available",
     "Schedules are headway-based and approximate"
   ],

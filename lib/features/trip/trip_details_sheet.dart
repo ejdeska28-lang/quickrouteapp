@@ -8,6 +8,7 @@ import '../../core/trip_state.dart';
 import '../../data/lrt1_service_hours_reference.dart';
 import '../../data/mock_places.dart';
 import '../../data/mock_routes.dart' show RouteOption, Segment;
+import '../../data/transit_fare_rules.dart' show FareRange;
 
 class TripDetailsSheet extends StatefulWidget {
   const TripDetailsSheet({
@@ -768,6 +769,18 @@ class RouteDetailView extends StatelessWidget {
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
                   const SizedBox(height: 10),
+                  if (route.fareRange?.status == 'unavailable' &&
+                      route.fareRange?.note?.trim().isNotEmpty == true)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        route.fareRange!.note!,
+                        style: const TextStyle(
+                          color: Color(0xFF5C4C46),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                   if (selectedFare != null &&
                       route.fareForPassenger('Regular') != null)
                     Padding(
@@ -968,6 +981,20 @@ class _RouteOptionCard extends StatelessWidget {
               const SizedBox(height: 8),
               _RouteModeBar(route: route),
               const SizedBox(height: 8),
+              if (route.fareRange?.status == 'unavailable' &&
+                  route.fareRange?.note?.trim().isNotEmpty == true)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    route.fareRange!.note!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF5C4C46),
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
               Wrap(
                 spacing: 8,
                 runSpacing: 4,
@@ -1025,6 +1052,10 @@ class _FareBasisFootnote extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final details = <String>{};
+    final routeFareRange = route.fareRange;
+    if (routeFareRange != null) {
+      details.add(_fareRangeDetails('Route', routeFareRange));
+    }
     for (final leg in route.legs) {
       final quote = leg.fareQuote;
       if (quote == null) continue;
@@ -1034,6 +1065,9 @@ class _FareBasisFootnote extends StatelessWidget {
       );
       if (quote.note?.trim() case final note? when note.isNotEmpty) {
         details.add(note);
+      }
+      if (quote.fareRange case final fareRange?) {
+        details.add(_fareRangeDetails('Leg', fareRange));
       }
     }
     if (details.isEmpty) {
@@ -1732,7 +1766,61 @@ String _routeFareLabel(QuickRouteState state, DemoRoute route) =>
     route.legs.isNotEmpty &&
         route.legs.every((leg) => leg.transportMode == 'Walk')
     ? 'No transit fare'
-    : _formatFare(_passengerFare(state, route));
+    : _fareRangeLabel(route.fareRange) ??
+          _formatFare(_passengerFare(state, route));
+
+String? _fareRangeLabel(FareRange? range) {
+  if (range == null || !range.hasAmountRange) return null;
+  final currency = range.currency == 'PHP' ? '₱' : '${range.currency ?? ''} ';
+  return 'Estimated · Provisional · Regular $currency'
+      '${range.minimum!.toStringAsFixed(2)}–'
+      '$currency${range.maximum!.toStringAsFixed(2)}';
+}
+
+String _fareRangeDetails(String label, FareRange range) {
+  final details = <String>['$label fare range: ${range.status}'];
+  if (range.hasAmountRange) {
+    details.add(_fareRangeLabel(range)!);
+  }
+  if (range.distanceSource != null || range.distanceStatus != null) {
+    details.add(
+      'Distance: ${_distanceSourceLabel(range.distanceSource)}'
+      ' (${range.distanceStatus ?? 'status unknown'})',
+    );
+  }
+  if (range.fractionalDistanceMethod != null) {
+    details.add('Distance method: ${range.fractionalDistanceMethod}');
+  }
+  final scenarios = range.fareBasis['scenario_schedules'];
+  if (scenarios is List) {
+    for (final item in scenarios) {
+      if (item is! Map) continue;
+      final values = [
+        item['id'],
+        item['source_document'],
+        if (item['effective_date'] != null)
+          'effective ${item['effective_date']}',
+        if (item['applicable_area'] != null) 'area ${item['applicable_area']}',
+        if (item['verification_status'] != null)
+          'verification ${item['verification_status']}',
+      ].whereType<String>().where((value) => value.isNotEmpty);
+      details.add(values.join(' · '));
+    }
+  }
+  details.addAll(range.assumptions);
+  details.addAll(range.availabilityReasons);
+  if (range.note?.trim() case final note? when note.isNotEmpty) {
+    details.add(note);
+  }
+  return details.join('\n');
+}
+
+String _distanceSourceLabel(String? source) => switch (source) {
+  'historical_gtfs_shape' => 'historical GTFS shape',
+  'osrm_driving_approximation' => 'OSRM driving approximation',
+  null || '' => 'unknown',
+  _ => source,
+};
 
 String _fareSavingsSummary(
   DemoRoute route,

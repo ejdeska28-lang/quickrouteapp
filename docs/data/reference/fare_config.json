@@ -1,6 +1,11 @@
 {
   "_note": "Road fare categories are verified against the LTFRB documents supplied to the project, effective 2026-09-28. This does not independently verify that the rates remain current. A route must have an explicit fare_class before a road fare is quoted. Fractional-kilometer charging is unresolved.",
   "currency": "PHP",
+  "road_fare_range_estimation": {
+    "status": "provisional",
+    "fractional_distance_method": "whole_kilometer_scenario_bracket",
+    "description": "For a measured positive road distance, calculate each configured candidate schedule at the adjacent whole-kilometer scenario inputs: max(1, floor(distance_km)) and ceil(distance_km). The lower and upper results form an explicitly provisional estimate range; these inputs do not assert an official fractional-kilometer charging or rounding rule."
+  },
   "discount": {
     "eligible_groups": ["student", "senior_citizen", "pwd"],
     "multiplier": 0.8,
