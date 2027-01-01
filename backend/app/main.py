@@ -7,6 +7,7 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
@@ -32,6 +33,16 @@ ESTIMATE_DISCLAIMER = (
 LOCAL_WEB_DEV_ORIGIN = "http://localhost:7357"
 
 TransitMode = Literal["lrt1", "lrt2", "bus", "jeepney"]
+ROUTING_FARE_CLASS_IDS = frozenset({
+    "ordinary_pub",
+    "aircon_pub",
+    "traditional_puj",
+    "modern_electric_puj",
+})
+ROUTING_FARE_CLASSES_BY_MODE: dict[str, frozenset[str]] = {
+    "bus": frozenset({"ordinary_pub", "aircon_pub"}),
+    "jeepney": frozenset({"traditional_puj", "modern_electric_puj"}),
+}
 MANILA_TIMEZONE = timezone(timedelta(hours=8))
 
 
@@ -77,6 +88,13 @@ class Route:
     short_name: str
     long_name: str
     mode: TransitMode
+    fare_class: str | None = None
+
+
+@dataclass(frozen=True)
+class RouteModeMetadata:
+    mode: TransitMode
+    fare_class: str | None
 
 
 @dataclass(frozen=True)
@@ -731,29 +749,20 @@ class FareCalculator:
         if not isinstance(decoded, dict) or not isinstance(decoded.get("modes"), dict):
             raise ValueError("Fare configuration has no modes object.")
         self._modes = decoded["modes"]
+        fare_categories = decoded.get("fare_categories")
+        if not isinstance(fare_categories, dict):
+            raise ValueError("Fare configuration has no fare_categories object.")
+        self._fare_categories = fare_categories
 
     def quote(self, ride: Ride) -> dict[str, object] | None:
-        key = {"lrt1": "lrt1", "lrt2": "lrt2", "jeepney": "jeepney", "bus": "bus"}[
-            ride.route.mode
-        ]
-        rule = self._modes.get(key)
-        if not isinstance(rule, dict) or rule.get("verified") is not True:
-            return None
-        if rule.get("type") == "station_matrix":
+        if ride.route.mode in ("lrt1", "lrt2"):
+            rule = self._modes.get(ride.route.mode)
+            if not isinstance(rule, dict) or rule.get("verified") is not True:
+                return None
             return self._station_quote(rule, ride)
-        return self._distance_quote(rule, ride)
-
-    def _distance_quote(
-        self, rule: dict[str, object], ride: Ride
-    ) -> dict[str, object] | None:
-        try:
-            base = float(rule["base_fare"])
-            base_km = float(rule["base_km"])
-            per_km = float(rule["per_km"])
-            discounted_base = float(rule["discounted_base_fare"])
-            discounted_per_km = float(rule["discounted_per_km"])
-            round_to = float(rule["round_to"])
-        except (KeyError, TypeError, ValueError):
+        if ride.route.fare_class not in ROUTING_FARE_CLASSES_BY_MODE.get(
+            ride.route.mode, frozenset()
+        ):
             return None
         distance_km = sum(
             haversine_meters(
@@ -761,19 +770,74 @@ class FareCalculator:
             )
             for a, b in zip(ride.stops, ride.stops[1:])
         ) / 1000
-        extra_km = max(0.0, distance_km - base_km)
-        regular = _round_fare(base + extra_km * per_km, round_to)
+        return self.quote_distance(ride.route.fare_class, distance_km)
+
+    def quote_distance(
+        self, fare_class: str | None, distance_km: object
+    ) -> dict[str, object] | None:
+        if (
+            not isinstance(fare_class, str)
+            or fare_class not in ROUTING_FARE_CLASS_IDS
+        ):
+            return None
+        if isinstance(distance_km, bool) or not isinstance(
+            distance_km, (int, float, Decimal)
+        ):
+            return None
+        rule = self._fare_categories.get(fare_class)
+        if not isinstance(rule, dict):
+            return None
+        try:
+            distance = Decimal(str(distance_km))
+        except (InvalidOperation, ValueError):
+            return None
+        if not distance.is_finite() or distance <= 0:
+            return None
+        if distance != distance.to_integral_value():
+            return None
+        whole_km = int(distance)
+        maximum_distance = rule.get("maximum_table_distance_km")
+        if (
+            maximum_distance is not None
+            and whole_km > int(maximum_distance)
+        ):
+            return None
+
+        if rule.get("calculation") != "base_plus_succeeding_km":
+            return None
+        base = _decimal_or_none(rule.get("base_fare"))
+        base_km = rule.get("base_distance_km")
+        per_km = _decimal_or_none(rule.get("succeeding_km_rate"))
+        discounted_base = _decimal_or_none(rule.get("discounted_base_fare"))
+        discounted_per_km = _decimal_or_none(
+            rule.get("discounted_succeeding_km_rate")
+        )
+        increment = _decimal_or_none(rule.get("rounding_increment"))
+        if (
+            base is None
+            or not isinstance(base_km, int)
+            or per_km is None
+            or discounted_base is None
+            or discounted_per_km is None
+            or increment is None
+            or increment <= 0
+        ):
+            return None
+        extra_km = max(0, whole_km - base_km)
+        regular = _round_fare(base + extra_km * per_km, increment)
         discounted = _round_fare(
-            discounted_base + extra_km * discounted_per_km, round_to
+            discounted_base + extra_km * discounted_per_km, increment
         )
         return {
-            "regular": regular,
-            "student": discounted,
-            "senior": discounted,
-            "pwd": discounted,
-            "source": rule.get("source", ""),
-            "effective_date": rule.get("effective"),
+            "regular": float(regular),
+            "student": float(discounted),
+            "senior": float(discounted),
+            "pwd": float(discounted),
+            "source": rule.get("source_document", ""),
+            "effective_date": rule.get("effective_date"),
             "note": rule.get("note"),
+            "fare_class": fare_class,
+            "verification_status": rule.get("verification_status"),
         }
 
     def _station_quote(
@@ -846,6 +910,7 @@ def _ride_response(
         "route_name": ride.route.short_name,
         "route_long_name": ride.route.long_name,
         "mode": ride.route.mode,
+        "fare_class": ride.route.fare_class,
         "boarding_stop": _stop_response(ride.stops[0]),
         "alighting_stop": _stop_response(ride.stops[-1]),
         "stop_count": len(ride.stops) - 1,
@@ -887,8 +952,20 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     return 2 * 6371000 * math.asin(math.sqrt(min(1.0, a)))
 
 
-def _round_fare(value: float, increment: float) -> float:
-    return round(round(value / increment) * increment, 2)
+def _decimal_or_none(value: object) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _round_fare(value: Decimal, increment: Decimal) -> Decimal:
+    return (
+        (value / increment).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        * increment
+    )
 
 
 def _station_name(stop_name: str, feed_names: dict[str, object]) -> str:
@@ -968,40 +1045,58 @@ def _load_stops_from_rows(
     return result
 
 
-def _load_route_modes(path: Path) -> dict[str, TransitMode]:
+def _load_route_modes(path: Path) -> dict[str, RouteModeMetadata]:
     return _load_route_modes_from_rows(_read_csv(path), path.name)
 
 
 def _load_route_modes_from_rows(
     rows: list[dict[str, str]], filename: str = "route_modes.csv"
-) -> dict[str, TransitMode]:
-    modes: dict[str, TransitMode] = {}
-    mode_by_name = {"lrt1": "lrt1", "lrt2": "lrt2", "bus": "bus", "jeepney": "jeepney"}
+) -> dict[str, RouteModeMetadata]:
+    modes: dict[str, RouteModeMetadata] = {}
+    mode_by_name: dict[str, TransitMode] = {
+        "lrt1": "lrt1",
+        "lrt2": "lrt2",
+        "bus": "bus",
+        "jeepney": "jeepney",
+    }
     for row in rows:
         route_id = _required(row, "route_id", filename)
         mode = mode_by_name.get(_required(row, "mode", filename))
         if mode is None:
             raise ValueError(f"{filename} has unsupported mode.")
+        fare_class = (row.get("fare_class") or "").strip() or None
+        if fare_class is not None and fare_class not in ROUTING_FARE_CLASS_IDS:
+            raise ValueError(f"{filename} has unsupported fare_class.")
+        if (
+            fare_class is not None
+            and fare_class
+            not in ROUTING_FARE_CLASSES_BY_MODE.get(mode, frozenset())
+        ):
+            raise ValueError(
+                f"{filename} has a fare_class incompatible with its mode."
+            )
         if route_id in modes:
             raise ValueError(f"{filename} has duplicate route_id {route_id}.")
-        modes[route_id] = mode
+        modes[route_id] = RouteModeMetadata(mode, fare_class)
     return modes
 
 
-def _load_routes(path: Path, route_modes: dict[str, TransitMode]) -> dict[str, Route]:
+def _load_routes(
+    path: Path, route_modes: dict[str, RouteModeMetadata]
+) -> dict[str, Route]:
     return _load_routes_from_rows(_read_csv(path), route_modes, path.name)
 
 
 def _load_routes_from_rows(
     rows: list[dict[str, str]],
-    route_modes: dict[str, TransitMode],
+    route_modes: dict[str, RouteModeMetadata],
     filename: str = "routes.txt",
 ) -> dict[str, Route]:
     result: dict[str, Route] = {}
     for row in rows:
         route_id = _required(row, "route_id", filename)
-        mode = route_modes.get(route_id)
-        if mode is None:
+        metadata = route_modes.get(route_id)
+        if metadata is None:
             raise ValueError(f"No route mode is defined for {route_id}.")
         if route_id in result:
             raise ValueError(f"{filename} has duplicate route_id {route_id}.")
@@ -1009,7 +1104,8 @@ def _load_routes_from_rows(
             route_id,
             _required(row, "route_short_name", filename),
             row.get("route_long_name", "").strip(),
-            mode,
+            metadata.mode,
+            metadata.fare_class,
         )
     return result
 
@@ -1587,6 +1683,11 @@ def create_server(
                                     quote.get("effective_date") if quote else None
                                 ),
                                 "note": quote.get("note") if quote else None,
+                                "verification_status": (
+                                    quote.get("verification_status")
+                                    if quote
+                                    else None
+                                ),
                             },
                         }
                     )

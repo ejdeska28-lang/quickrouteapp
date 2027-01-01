@@ -216,31 +216,19 @@ J1,jeepney
 ''',
         fareConfig: '''
 {
-  "modes": {
-    "lrt1": {
-      "verified": true,
-      "type": "distance",
-      "base_fare": 15,
-      "base_km": 0,
-      "per_km": 1,
-      "discounted_base_fare": 12,
-      "discounted_per_km": 1,
-      "round_to": 1,
-      "effective": "2026-01-01",
-      "source": "fixture",
-      "note": "Fixture fare."
-    },
-    "jeepney": {
-      "verified": true,
+  "modes": {},
+  "fare_categories": {
+    "traditional_puj": {
+      "calculation": "base_plus_succeeding_km",
       "base_fare": 14,
-      "base_km": 4,
-      "per_km": 2,
+      "base_distance_km": 4,
+      "succeeding_km_rate": 2,
       "discounted_base_fare": 11.2,
-      "discounted_per_km": 1.6,
-      "round_to": 0.25,
-      "effective": "2026-01-01",
-      "source": "fixture",
-      "note": "Fixture fare."
+      "discounted_succeeding_km_rate": 1.6,
+      "rounding_increment": 0.25,
+      "maximum_table_distance_km": 50,
+      "source_document": "fixture",
+      "effective_date": "2026-09-28"
     }
   }
 }
@@ -694,13 +682,17 @@ J1,jeepney
         final rides = route.legs
             .where((leg) => leg.transportMode != 'Walk')
             .toList();
+        final allFaresKnown = rides.every(
+          (leg) => leg.fareForPassenger('Regular') != null,
+        );
         return route.dataSource == 'Sakay.ph / DOTC GTFS (2013–2015)' &&
             route.geometry != null &&
             route.geometry!.length >= 2 &&
             rides.isNotEmpty &&
-            rides.every((leg) => leg.fareQuote != null) &&
-            route.totalFare ==
-                rides.fold<double>(0, (total, leg) => total + leg.fare);
+            (allFaresKnown
+                ? route.totalFare ==
+                      rides.fold<double>(0, (total, leg) => total + leg.fare)
+                : route.fareForPassenger('Regular') == null);
       }),
       isTrue,
     );
@@ -834,22 +826,21 @@ J1,jeepney
     await tester.pump();
 
     expect(state.selectedRoute.estimatedMinutes, greaterThan(0));
-    expect(state.selectedRoute.totalFare, greaterThan(0));
-    expect(state.selectedFare, state.selectedRoute.fareForPassenger('Student'));
-    expect(state.selectedFare, lessThan(state.selectedRoute.totalFare));
+    expect(state.selectedFare, isNull);
+    expect(state.selectedRoute.fareForPassenger('Student'), isNull);
     expect(find.text('Fare comparison'), findsNothing);
     expect(find.text('Per-leg breakdown'), findsNothing);
     expect(find.text('Fare basis'), findsOneWidget);
-    expect(find.textContaining('Student:'), findsOneWidget);
-    expect(find.textContaining('Save ₱'), findsWidgets);
-    expect(find.textContaining('Student'), findsWidgets);
+    expect(find.textContaining('Fare unavailable'), findsWidgets);
+    expect(find.textContaining('Save ₱'), findsNothing);
+    expect(state.passengerType, 'Student');
     expect(find.text('Regular: ₱14.00'), findsNothing);
 
     await state.setPassengerType('Regular');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(state.passengerType, 'Regular');
-    expect(find.text('Regular: ₱14.00'), findsOneWidget);
+    expect(state.selectedFare, isNull);
   });
 
   testWidgets('inline search selects a keyboard-highlighted suggestion', (

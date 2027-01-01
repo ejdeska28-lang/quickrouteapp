@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -48,9 +49,9 @@ J1_2,07:00:00,09:00:00,900,0
 B1_1,05:00:00,09:00:00,480,0
 ''',
       routeModes: '''
-route_id,mode
-J1,jeepney
-B1,bus
+route_id,mode,fare_class
+J1,jeepney,traditional_puj
+B1,bus,
 ''',
       fareConfig: _fareConfig,
     );
@@ -82,9 +83,9 @@ B1,bus
     expect(directRoute.durationBreakdownMinutes, directRoute.totalMinutes);
     expect(directRoute.initialWaitingMinutes, 8);
     expect(directRide.waitMinutes, 8);
-    expect(directRoute.fareForPassenger('Regular'), 14);
-    expect(directRoute.fareForPassenger('Student'), 11.25);
-    expect(directRoute.totalFare, directRoute.fareForPassenger('Regular'));
+    expect(directRide.fareAvailable, isFalse);
+    expect(directRoute.fareForPassenger('Regular'), isNull);
+    expect(directRoute.fareForPassenger('Student'), isNull);
 
     final transfer = planner.plan(
       origin: origin,
@@ -107,6 +108,11 @@ B1,bus
       isTrue,
     );
     final transferRoute = transfer.firstWhere((route) => route.transfers == 1);
+    expect(transferRoute.fareForPassenger('Regular'), isNull);
+    expect(
+      transferRoute.legs.where((leg) => leg.transportMode != 'Walk'),
+      isNotEmpty,
+    );
     final transferStep = transferRoute.steps.singleWhere(
       (step) => step.title.startsWith('Transfer at '),
     );
@@ -733,13 +739,15 @@ R1,jeepney
       );
       final jeepney = rules.quote(
         mode: 'Jeepney',
-        distanceKm: 4.5,
+        fareClass: 'traditional_puj',
+        distanceKm: 5,
         boardingStop: '',
         alightingStop: '',
       );
       final bus = rules.quote(
         mode: 'City bus (PUB)',
-        distanceKm: 5.5,
+        fareClass: 'ordinary_pub',
+        distanceKm: 6,
         boardingStop: '',
         alightingStop: '',
       );
@@ -756,17 +764,61 @@ R1,jeepney
         alightingStop: 'Legarda LRT',
       );
 
-      expect(jeepney?.regular, 15);
-      expect(jeepney?.student, 12);
-      expect(jeepney?.senior, 12);
-      expect(jeepney?.pwd, 12);
-      expect(bus?.regular, 16.25);
-      expect(bus?.student, 13);
+      expect(jeepney?.regular, 16);
+      expect(jeepney?.student, 12.75);
+      expect(jeepney?.senior, 12.75);
+      expect(jeepney?.pwd, 12.75);
+      expect(bus?.regular, 17.5);
+      expect(bus?.student, 14);
       expect(lrt1?.regular, greaterThan(lrt1!.student!));
       expect(lrt2?.regular, lrt2?.student);
       expect(lrt2?.effectiveDate, '2026-03-23');
     },
   );
+
+  test('shared Python and Dart fare cases have identical results', () async {
+    final rules = TransitFareRules.fromJson(
+      await rootBundle.loadString('docs/data/reference/fare_config.json'),
+    );
+    final cases =
+        (jsonDecode(
+              File('test/fixtures/fare_matrix/cases.json').readAsStringSync(),
+            ) as Map<String, dynamic>)['cases']
+            as List<dynamic>;
+    for (final rawCase in cases) {
+      final testCase = rawCase as Map<String, dynamic>;
+      final expected = testCase['fares'];
+      final fareClass = testCase['fare_class'] as String;
+      final quote = rules.quote(
+        mode: fareClass.endsWith('_pub') ? 'City bus (PUB)' : 'Jeepney',
+        fareClass: fareClass,
+        distanceKm: (testCase['distance_km'] as num).toDouble(),
+        boardingStop: '',
+        alightingStop: '',
+      );
+      if (testCase['reference_only'] == true) {
+        expect(quote, isNull, reason: '$testCase');
+        continue;
+      }
+      if (expected == null) {
+        expect(quote, isNull, reason: '$testCase');
+        continue;
+      }
+      final expectedFares = (expected as Map<String, dynamic>).map(
+        (key, value) => MapEntry(key, (value as num).toDouble()),
+      );
+      expect(
+        {
+          'regular': quote?.regular,
+          'student': quote?.student,
+          'senior': quote?.senior,
+          'pwd': quote?.pwd,
+        },
+        expectedFares,
+        reason: '$testCase',
+      );
+    }
+  });
 }
 
 Place _place(String id, String name, double latitude, double longitude) =>
@@ -785,28 +837,32 @@ String _parityFixture(String filename) =>
 const _fareConfig = '''
 {
   "modes": {
-    "jeepney": {
-      "verified": true,
+    "lrt1": {"verified": false}
+  },
+  "fare_categories": {
+    "traditional_puj": {
+      "calculation": "base_plus_succeeding_km",
       "base_fare": 14,
-      "base_km": 4,
-      "per_km": 2,
+      "base_distance_km": 4,
+      "succeeding_km_rate": 2,
       "discounted_base_fare": 11.2,
-      "discounted_per_km": 1.6,
-      "round_to": 0.25,
-      "effective": "2026-09-28",
-      "source": "fixture",
-      "note": "Traditional jeepney estimate."
+      "discounted_succeeding_km_rate": 1.6,
+      "rounding_increment": 0.25,
+      "maximum_table_distance_km": 50,
+      "source_document": "fixture",
+      "effective_date": "2026-09-28"
     },
-    "bus": {
-      "verified": true,
+    "ordinary_pub": {
+      "calculation": "base_plus_succeeding_km",
       "base_fare": 15,
-      "base_km": 5,
-      "per_km": 2.49,
+      "base_distance_km": 5,
+      "succeeding_km_rate": 2.49,
       "discounted_base_fare": 12,
-      "discounted_per_km": 1.99,
-      "round_to": 0.25,
-      "effective": "2026-09-28",
-      "source": "fixture"
+      "discounted_succeeding_km_rate": 1.99,
+      "rounding_increment": 0.25,
+      "maximum_table_distance_km": 60,
+      "source_document": "fixture",
+      "effective_date": "2026-09-28"
     }
   }
 }

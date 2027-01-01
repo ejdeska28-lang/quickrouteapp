@@ -93,10 +93,9 @@ void main() {
           .every((route) => route.dataSource == LocalGtfsPlanner.dataSource),
       isTrue,
     );
-    expect(find.textContaining('Optimal'), findsOneWidget);
+    expect(find.textContaining('Optimal'), findsNothing);
     expect(find.textContaining('Fastest'), findsOneWidget);
-    expect(find.textContaining('Cheapest'), findsOneWidget);
-    expect(find.text('More options (1)'), findsOneWidget);
+    expect(find.textContaining('Cheapest'), findsNothing);
     expect(
       find.text(
         '2013–2015 schedule estimates; current service is unconfirmed.',
@@ -104,7 +103,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.textContaining('Optimal'));
+    await tester.tap(find.textContaining('Fastest'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 

@@ -104,7 +104,7 @@ does not guarantee that its information remains current after that date.
 | Frequencies | 663 | Every trip has a frequency row; all checked headways and windows are positive and ordered. |
 | Service calendars | 7 | Every calendar row spans 2020-01-01–2035-12-31, including the added `FIX_SUNDAY` service. |
 | Shapes | 125 points | Five IDs are referenced by 31 of 663 trips; the other 632 trips have no shape reference. No dangling references or duplicate shape-point sequences were found. Some shapes are reverse-direction traversals; the largest stop-to-shape offset is about 390 m. |
-| Route-mode mapping | 599 | All route IDs have one mapping in `reference/route_modes.csv`. |
+| Route-mode mapping | 599 | All route IDs have one mapping in `reference/route_modes.csv`; road `fare_class` values are intentionally blank because the feed does not establish vehicle classification. |
 
 Primary IDs are unique, and route, service, trip, stop, frequency, and stop-time
 references resolve in the checked files. The GTFS checks establish structural
@@ -121,7 +121,13 @@ The two rail records are only the portions represented in this Manila subset:
 12 LRT-1 stops from Vito Cruz through R. Papa, and 4 LRT-2 stops from Recto
 through V. Mapa. They are not full-line station coverage. The feed contains no
 UV Express service and does not distinguish modern from traditional jeepneys
-or ordinary from air-conditioned buses.
+or ordinary from air-conditioned buses. Road itineraries without a verified
+`fare_class` keep their route but report the fare as unavailable; the planner
+must not guess a cheaper class. `fare_config.json` records the submitted LTFRB
+guides effective 2026-09-28, but current applicability has not been
+independently verified. Whole-kilometer fares are calculated only within the
+published table range; fractional-kilometer charging is unresolved. UV Express
+rates are reference-only and are not enabled for route generation.
 
 ## Processing history and unresolved provenance
 

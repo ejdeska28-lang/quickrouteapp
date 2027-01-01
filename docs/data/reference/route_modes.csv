@@ -1,4 +1,4 @@
-route_id,mode
+route_id,mode,fare_class
 ROUTE_880747,lrt1
 ROUTE_880801,lrt2
 LTFRB_PUB1007,bus

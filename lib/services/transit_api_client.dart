@@ -34,12 +34,14 @@ class TransitRoute {
     required this.shortName,
     required this.longName,
     required this.mode,
+    this.fareClass,
   });
 
   final String id;
   final String shortName;
   final String longName;
   final TransitMode mode;
+  final String? fareClass;
 
   String get modeLabel => switch (mode) {
     TransitMode.lrt1 => 'LRT-1',
@@ -88,6 +90,7 @@ class TransitRide {
         shortName: _stringField(json, 'route_name'),
         longName: _stringField(json, 'route_long_name'),
         mode: mode,
+        fareClass: _optionalStringField(json, 'fare_class'),
       ),
       boardingStop: TransitStop.fromJson(_objectField(json, 'boarding_stop')),
       alightingStop: TransitStop.fromJson(_objectField(json, 'alighting_stop')),
@@ -127,12 +130,14 @@ class TransitApiFareQuote {
     required this.source,
     required this.effectiveDate,
     required this.note,
+    required this.verificationStatus,
   });
 
   final Map<String, double> faresByPassenger;
   final String? source;
   final String? effectiveDate;
   final String? note;
+  final String? verificationStatus;
 
   factory TransitApiFareQuote.fromJson(Map<String, dynamic> json) {
     final faresValue = _objectField(json, 'fares_by_passenger');
@@ -149,6 +154,7 @@ class TransitApiFareQuote {
       source: _optionalStringField(json, 'source'),
       effectiveDate: _optionalStringField(json, 'effective_date'),
       note: _optionalStringField(json, 'note'),
+      verificationStatus: _optionalStringField(json, 'verification_status'),
     );
   }
 }

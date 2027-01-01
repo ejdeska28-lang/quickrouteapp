@@ -124,10 +124,21 @@ class LocalGtfsPlanner {
       );
     }
 
+    final routeModeRows = _csvRecords(
+      routeModes,
+      'route_modes.csv',
+      allowMissingTrailingFields: true,
+    );
     final modeByRoute = {
-      for (final row in _csvRecords(routeModes, 'route_modes.csv'))
+      for (final row in routeModeRows)
         _required(row, 'route_id', 'route_modes.csv'): _displayMode(
           _required(row, 'mode', 'route_modes.csv'),
+        ),
+    };
+    final fareClassByRoute = {
+      for (final row in routeModeRows)
+        _required(row, 'route_id', 'route_modes.csv'): _fareClass(
+          row['fare_class'] ?? '',
         ),
     };
     final routesById = <String, _GtfsRoute>{};
@@ -137,11 +148,19 @@ class LocalGtfsPlanner {
       if (mode == null) {
         throw FormatException('GTFS route "$id" has no route-mode mapping.');
       }
+      final fareClass = fareClassByRoute[id];
+      if (fareClass != null &&
+          !TransitFareRules.isFareClassCompatible(mode, fareClass)) {
+        throw FormatException(
+          'GTFS route "$id" has a fare class incompatible with its mode.',
+        );
+      }
       routesById[id] = _GtfsRoute(
         id: id,
         shortName: _required(row, 'route_short_name', 'routes.txt'),
         longName: _required(row, 'route_long_name', 'routes.txt'),
         mode: mode,
+        fareClass: fareClass,
       );
     }
 
@@ -480,8 +499,16 @@ class LocalGtfsPlanner {
       if (transferOrder != 0) return transferOrder;
       final timeOrder = a.totalMinutes.compareTo(b.totalMinutes);
       if (timeOrder != 0) return timeOrder;
-      final fareOrder = a.totalFare.compareTo(b.totalFare);
-      return fareOrder != 0 ? fareOrder : a.id.compareTo(b.id);
+      final aFare = a.fareForPassenger('Regular');
+      final bFare = b.fareForPassenger('Regular');
+      if (aFare == null || bFare == null) {
+        if (aFare != null) return -1;
+        if (bFare != null) return 1;
+      } else {
+        final fareOrder = aFare.compareTo(bFare);
+        if (fareOrder != 0) return fareOrder;
+      }
+      return a.id.compareTo(b.id);
     });
     return List.unmodifiable(routes);
   }
@@ -501,6 +528,7 @@ class LocalGtfsPlanner {
     final routeFares = <String, double>{
       for (final passenger in _passengerTypes) passenger: 0,
     };
+    var allFaresAvailable = true;
 
     if (itinerary.accessWalkMeters > 0) {
       segments.add(
@@ -549,14 +577,22 @@ class LocalGtfsPlanner {
         distanceKm: distanceKm,
         boardingStop: stops.first.name,
         alightingStop: stops.last.name,
+        fareClass: pattern.route.fareClass,
       );
-      if (quote == null) return null;
-      final regularFare = quote.regular;
-      if (regularFare == null) return null;
-      for (final passenger in _passengerTypes) {
-        final fare = quote.forPassenger(passenger);
-        if (fare == null) return null;
-        routeFares[passenger] = routeFares[passenger]! + fare;
+      final regularFare = quote?.regular;
+      final rideFares = {
+        for (final passenger in _passengerTypes)
+          passenger: quote?.forPassenger(passenger),
+      };
+      final rideFareAvailable =
+          regularFare != null && rideFares.values.every((fare) => fare != null);
+      if (!rideFareAvailable) {
+        allFaresAvailable = false;
+      } else if (allFaresAvailable) {
+        for (final passenger in _passengerTypes) {
+          routeFares[passenger] =
+              routeFares[passenger]! + rideFares[passenger]!;
+        }
       }
       final mode = pattern.route.mode;
       final shortName = pattern.route.shortName;
@@ -572,8 +608,9 @@ class LocalGtfsPlanner {
           direction: '$mode route $shortName',
           estimatedMinutes: rideMinutes,
           waitMinutes: wait,
-          fare: regularFare,
+          fare: regularFare ?? 0.0,
           fareQuote: quote,
+          fareAvailable: rideFareAvailable,
           stops: stops.length - 1,
           originPlace: _place(stops.first, mode),
           destinationPlace: _place(stops.last, mode),
@@ -612,7 +649,7 @@ class LocalGtfsPlanner {
               '>${ride.pattern.stopIds[ride.alightingIndex]}',
         )
         .join('|');
-    final totalFare = routeFares['Regular']!;
+    final totalFare = allFaresAvailable ? routeFares['Regular']! : 0.0;
     return RouteOption(
       id: 'gtfs-${_safeId(signature)}',
       label: 'GTFS route',
@@ -632,7 +669,9 @@ class LocalGtfsPlanner {
       originPlace: origin,
       destinationPlace: destination,
       geometry: _joinGeometry(segments),
-      faresByPassengerType: Map.unmodifiable(routeFares),
+      faresByPassengerType: allFaresAvailable
+          ? Map.unmodifiable(routeFares)
+          : const {},
       departureTime: departureTime,
       waitingMinutes: waitingMinutes,
       headwayEstimateAvailable: headwayAvailable,
@@ -755,6 +794,20 @@ class LocalGtfsPlanner {
     _ => throw FormatException('Unsupported GTFS route mode "$mode".'),
   };
 
+  static String? _fareClass(String value) {
+    final normalized = value.trim();
+    if (normalized.isEmpty) return null;
+    if (const {
+      'ordinary_pub',
+      'aircon_pub',
+      'traditional_puj',
+      'modern_electric_puj',
+    }.contains(normalized)) {
+      return normalized;
+    }
+    throw FormatException('Unsupported GTFS fare class "$normalized".');
+  }
+
   static String _safeId(String value) =>
       value.toLowerCase().replaceAll(RegExp('[^a-z0-9-]+'), '-');
 }
@@ -792,12 +845,14 @@ class _GtfsRoute {
     required this.shortName,
     required this.longName,
     required this.mode,
+    required this.fareClass,
   });
 
   final String id;
   final String shortName;
   final String longName;
   final String mode;
+  final String? fareClass;
 }
 
 class _GtfsStopTime {
@@ -1172,7 +1227,11 @@ class _Itinerary {
   final List<_RideSlice> rides;
 }
 
-List<Map<String, String>> _csvRecords(String contents, String filename) {
+List<Map<String, String>> _csvRecords(
+  String contents,
+  String filename, {
+  bool allowMissingTrailingFields = false,
+}) {
   final rows = _parseCsv(contents);
   if (rows.isEmpty) throw FormatException('$filename is empty.');
   final headers = rows.first;
@@ -1184,6 +1243,11 @@ List<Map<String, String>> _csvRecords(String contents, String filename) {
       if (row.any((value) => value.isNotEmpty))
         if (row.length == headers.length)
           Map.fromIterables(headers, row)
+        else if (allowMissingTrailingFields && row.length < headers.length)
+          Map.fromIterables(headers, [
+            ...row,
+            ...List.filled(headers.length - row.length, ''),
+          ])
         else
           throw FormatException('$filename has a row with an invalid width.'),
   ];

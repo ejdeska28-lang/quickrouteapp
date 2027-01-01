@@ -30,18 +30,19 @@ J1,jeepney
 ''',
       fareConfig: '''
 {
-  "modes": {
-    "jeepney": {
-      "verified": true,
+  "modes": {},
+  "fare_categories": {
+    "traditional_puj": {
+      "calculation": "base_plus_succeeding_km",
       "base_fare": 14,
-      "base_km": 4,
-      "per_km": 2,
+      "base_distance_km": 4,
+      "succeeding_km_rate": 2,
       "discounted_base_fare": 11.2,
-      "discounted_per_km": 1.6,
-      "round_to": 0.25,
-      "effective": "2026-09-28",
-      "source": "fixture",
-      "note": "Traditional jeepney estimate."
+      "discounted_succeeding_km_rate": 1.6,
+      "rounding_increment": 0.25,
+      "maximum_table_distance_km": 50,
+      "source_document": "fixture",
+      "effective_date": "2026-09-28"
     }
   }
 }

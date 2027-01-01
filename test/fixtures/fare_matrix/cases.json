@@ -1,0 +1,32 @@
+{
+  "source": "Submitted LTFRB fare guides",
+  "effective_date": "2026-09-28",
+  "cases": [
+    {"fare_class": "ordinary_pub", "distance_km": 0.5, "fares": null},
+    {"fare_class": "ordinary_pub", "distance_km": 5, "fares": {"regular": 15.0, "student": 12.0, "senior": 12.0, "pwd": 12.0}},
+    {"fare_class": "ordinary_pub", "distance_km": 6, "fares": {"regular": 17.5, "student": 14.0, "senior": 14.0, "pwd": 14.0}},
+    {"fare_class": "ordinary_pub", "distance_km": 60, "fares": {"regular": 152.0, "student": 121.5, "senior": 121.5, "pwd": 121.5}},
+    {"fare_class": "ordinary_pub", "distance_km": 61, "fares": null},
+    {"fare_class": "aircon_pub", "distance_km": 0.5, "fares": null},
+    {"fare_class": "aircon_pub", "distance_km": 5, "fares": {"regular": 18.0, "student": 14.5, "senior": 14.5, "pwd": 14.5}},
+    {"fare_class": "aircon_pub", "distance_km": 6, "fares": {"regular": 21.0, "student": 16.75, "senior": 16.75, "pwd": 16.75}},
+    {"fare_class": "aircon_pub", "distance_km": 60, "fares": {"regular": 182.0, "student": 145.25, "senior": 145.25, "pwd": 145.25}},
+    {"fare_class": "aircon_pub", "distance_km": 61, "fares": null},
+    {"fare_class": "traditional_puj", "distance_km": 0.5, "fares": null},
+    {"fare_class": "traditional_puj", "distance_km": 4, "fares": {"regular": 14.0, "student": 11.25, "senior": 11.25, "pwd": 11.25}},
+    {"fare_class": "traditional_puj", "distance_km": 5, "fares": {"regular": 16.0, "student": 12.75, "senior": 12.75, "pwd": 12.75}},
+    {"fare_class": "traditional_puj", "distance_km": 50, "fares": {"regular": 106.0, "student": 84.75, "senior": 84.75, "pwd": 84.75}},
+    {"fare_class": "traditional_puj", "distance_km": 51, "fares": null},
+    {"fare_class": "modern_electric_puj", "distance_km": 0.5, "fares": null},
+    {"fare_class": "modern_electric_puj", "distance_km": 4, "fares": {"regular": 17.0, "student": 13.5, "senior": 13.5, "pwd": 13.5}},
+    {"fare_class": "modern_electric_puj", "distance_km": 5, "fares": {"regular": 19.5, "student": 15.5, "senior": 15.5, "pwd": 15.5}},
+    {"fare_class": "modern_electric_puj", "distance_km": 50, "fares": {"regular": 127.5, "student": 102.0, "senior": 102.0, "pwd": 102.0}},
+    {"fare_class": "modern_electric_puj", "distance_km": 51, "fares": null},
+    {"fare_class": "traditional_uv_express", "distance_km": 0.5, "fares": null, "reference_only": true},
+    {"fare_class": "traditional_uv_express", "distance_km": 1, "fares": {"regular": 2.6, "student": 2.08, "senior": 2.08, "pwd": 2.08}, "reference_only": true},
+    {"fare_class": "traditional_uv_express", "distance_km": 5, "fares": {"regular": 13.0, "student": 10.4, "senior": 10.4, "pwd": 10.4}, "reference_only": true},
+    {"fare_class": "modern_uv_express", "distance_km": 0.5, "fares": null, "reference_only": true},
+    {"fare_class": "modern_uv_express", "distance_km": 1, "fares": {"regular": 3.0, "student": 2.4, "senior": 2.4, "pwd": 2.4}, "reference_only": true},
+    {"fare_class": "modern_uv_express", "distance_km": 5, "fares": {"regular": 15.0, "student": 12.0, "senior": 12.0, "pwd": 12.0}, "reference_only": true}
+  ]
+}

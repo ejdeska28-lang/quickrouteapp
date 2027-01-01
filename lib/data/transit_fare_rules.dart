@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 class FareQuote {
   const FareQuote({
@@ -10,6 +9,7 @@ class FareQuote {
     required this.source,
     required this.effectiveDate,
     required this.note,
+    this.verificationStatus,
   });
 
   final double? regular;
@@ -19,6 +19,7 @@ class FareQuote {
   final String source;
   final String? effectiveDate;
   final String? note;
+  final String? verificationStatus;
 
   double? forPassenger(String passenger) => switch (passenger) {
     'Regular' => regular,
@@ -30,40 +31,60 @@ class FareQuote {
 }
 
 class TransitFareRules {
-  TransitFareRules._(this._modes);
+  TransitFareRules._(this._modes, this._fareCategories);
 
   factory TransitFareRules.fromJson(String contents) {
     final decoded = jsonDecode(contents);
     if (decoded is! Map<String, dynamic> ||
-        decoded['modes'] is! Map<String, dynamic>) {
+        decoded['modes'] is! Map<String, dynamic> ||
+        decoded['fare_categories'] is! Map<String, dynamic>) {
       throw const FormatException('Fare configuration has no modes object.');
     }
-    return TransitFareRules._(decoded['modes'] as Map<String, dynamic>);
+    return TransitFareRules._(
+      decoded['modes'] as Map<String, dynamic>,
+      decoded['fare_categories'] as Map<String, dynamic>,
+    );
   }
 
   final Map<String, dynamic> _modes;
+  final Map<String, dynamic> _fareCategories;
+  static const _routingFareClasses = {
+    'ordinary_pub',
+    'aircon_pub',
+    'traditional_puj',
+    'modern_electric_puj',
+  };
+  static const _jeepneyFareClasses = {'traditional_puj', 'modern_electric_puj'};
+  static const _pubFareClasses = {'ordinary_pub', 'aircon_pub'};
+
+  static bool isFareClassCompatible(String mode, String fareClass) =>
+      switch (mode) {
+        'Jeepney' => _jeepneyFareClasses.contains(fareClass),
+        'City bus (PUB)' => _pubFareClasses.contains(fareClass),
+        _ => false,
+      };
 
   FareQuote? quote({
     required String mode,
     required double distanceKm,
     required String boardingStop,
     required String alightingStop,
+    String? fareClass,
   }) {
     final key = switch (mode) {
       'LRT-1' => 'lrt1',
       'LRT-2' => 'lrt2',
-      'Jeepney' => 'jeepney',
-      'City bus (PUB)' => 'bus',
       _ => null,
     };
-    if (key == null) return null;
-    final rule = _modes[key];
-    if (rule is! Map<String, dynamic> || rule['verified'] != true) return null;
-
-    final source = rule['source'];
-    if (source is! String || source.isEmpty) return null;
-    final note = _fareNote(rule);
-    if (rule['type'] == 'station_matrix') {
+    if (key != null) {
+      final rule = _modes[key];
+      if (rule is! Map<String, dynamic> || rule['verified'] != true) {
+        return null;
+      }
+      final source = rule['source'];
+      if (source is! String || source.isEmpty) return null;
+      final note = _fareNote(rule);
+      if (rule['type'] != 'station_matrix') return null;
       return _stationFare(
         rule,
         source: source,
@@ -72,10 +93,20 @@ class TransitFareRules {
         alightingStop: alightingStop,
       );
     }
+
+    if (fareClass == null ||
+        !_routingFareClasses.contains(fareClass) ||
+        !isFareClassCompatible(mode, fareClass)) {
+      return null;
+    }
+    final rule = _fareCategories[fareClass];
+    if (rule is! Map<String, dynamic>) return null;
+    final source = _string(rule['source_document']);
+    if (source == null) return null;
     return _distanceFare(
       rule,
       source: source,
-      note: note,
+      note: _fareNote(rule),
       distanceKm: distanceKm,
     );
   }
@@ -86,38 +117,49 @@ class TransitFareRules {
     required String? note,
     required double distanceKm,
   }) {
-    final baseFare = _number(rule['base_fare']);
-    final baseKm = _number(rule['base_km']);
-    final perKm = _number(rule['per_km']);
-    final discountedBaseFare = _number(rule['discounted_base_fare']);
-    final discountedPerKm = _number(rule['discounted_per_km']);
-    final roundTo = _number(rule['round_to']);
-    if (baseFare == null ||
-        baseKm == null ||
-        perKm == null ||
-        discountedBaseFare == null ||
-        discountedPerKm == null ||
-        roundTo == null ||
-        distanceKm.isNaN ||
-        distanceKm.isInfinite ||
-        distanceKm < 0 ||
-        roundTo <= 0) {
+    if (!distanceKm.isFinite || distanceKm <= 0 || distanceKm % 1 != 0) {
       return null;
     }
-    final extraKm = math.max(0, distanceKm - baseKm);
-    final regular = _roundTo(baseFare + extraKm * perKm, roundTo);
-    final discounted = _roundTo(
-      discountedBaseFare + extraKm * discountedPerKm,
-      roundTo,
+    final wholeKm = distanceKm.toInt();
+    final maximumDistance = _number(rule['maximum_table_distance_km']);
+    if (maximumDistance != null && wholeKm > maximumDistance) return null;
+
+    final regularRate = _moneyCents(rule['succeeding_km_rate']);
+    final discountedRate = _moneyCents(rule['discounted_succeeding_km_rate']);
+    final baseFare = _moneyCents(rule['base_fare']);
+    final baseKm = _number(rule['base_distance_km']);
+    final discountedBaseFare = _moneyCents(rule['discounted_base_fare']);
+    final increment = _moneyCents(rule['rounding_increment']);
+    if (rule['calculation'] != 'base_plus_succeeding_km' ||
+        regularRate == null ||
+        discountedRate == null ||
+        baseFare == null ||
+        baseKm == null ||
+        baseKm < 0 ||
+        baseKm % 1 != 0 ||
+        discountedBaseFare == null ||
+        increment == null ||
+        increment <= 0) {
+      return null;
+    }
+    final extraKm = wholeKm > baseKm.toInt() ? wholeKm - baseKm.toInt() : 0;
+    final regularCents = _roundCents(
+      baseFare + extraKm * regularRate,
+      increment,
+    );
+    final discountedCents = _roundCents(
+      discountedBaseFare + extraKm * discountedRate,
+      increment,
     );
     return FareQuote(
-      regular: regular,
-      student: discounted,
-      senior: discounted,
-      pwd: discounted,
+      regular: regularCents / 100,
+      student: discountedCents / 100,
+      senior: discountedCents / 100,
+      pwd: discountedCents / 100,
       source: source,
-      effectiveDate: _string(rule['effective']),
+      effectiveDate: _string(rule['effective_date']),
       note: note,
+      verificationStatus: _string(rule['verification_status']),
     );
   }
 
@@ -220,8 +262,14 @@ class TransitFareRules {
     return _number(fareRow[column]);
   }
 
-  double _roundTo(double value, double increment) =>
-      (value / increment).round() * increment;
+  int? _moneyCents(Object? value) {
+    final amount = _number(value);
+    if (amount == null) return null;
+    return (amount * 100).round();
+  }
+
+  int _roundCents(int value, int increment) =>
+      ((value + increment ~/ 2) ~/ increment) * increment;
 
   double? _number(Object? value) =>
       value is num && value.isFinite ? value.toDouble() : null;

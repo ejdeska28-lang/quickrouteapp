@@ -1668,6 +1668,7 @@ class QuickRouteState extends ChangeNotifier {
       source: quote.source ?? 'Fare source unavailable',
       effectiveDate: quote.effectiveDate,
       note: quote.note ?? 'Fare unavailable for this mode or stop pair.',
+      verificationStatus: quote.verificationStatus,
     );
   }
 

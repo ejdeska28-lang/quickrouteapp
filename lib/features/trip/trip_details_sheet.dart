@@ -911,18 +911,21 @@ class _RouteOptionCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: rankings.isEmpty
-                        ? const SizedBox.shrink()
-                        : _RouteStrategyBadge(rankings.join(' · ')),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    fareLabel,
-                    style: const TextStyle(
-                      color: Color(0xFF35252A),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
+                  if (rankings.isNotEmpty) ...[
+                    Expanded(child: _RouteStrategyBadge(rankings.join(' · '))),
+                    const SizedBox(width: 8),
+                  ],
+                  Flexible(
+                    child: Text(
+                      fareLabel,
+                      textAlign: TextAlign.end,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF35252A),
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
                   ),
                 ],

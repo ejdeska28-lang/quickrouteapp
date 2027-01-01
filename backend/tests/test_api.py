@@ -335,6 +335,34 @@ def test_leg_quotes_sum_known_fares_and_preserve_unknowns(
     )
 
 
+def test_unknown_road_fare_class_keeps_the_route_itinerary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        FareCalculator(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.590, "longitude": 120.990},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    road_route = next(
+        route
+        for route in routes
+        if any(leg["route_id"] == "R1" for leg in route["legs"])
+    )
+    road_leg = next(leg for leg in road_route["legs"] if leg["route_id"] == "R1")
+    assert road_leg["fare_class"] is None
+    assert road_leg["fare_quote"]["fares_by_passenger"]["regular"] is None
+    assert road_route["fares_by_passenger"]["regular"] is None
+
+
 def test_selects_nearby_connected_stop_when_nearest_has_no_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
