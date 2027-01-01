@@ -94,7 +94,8 @@ void main() {
       isTrue,
     );
     expect(find.textContaining('Optimal'), findsNothing);
-    expect(find.textContaining('Fastest'), findsOneWidget);
+    expect(find.text('Fastest'), findsOneWidget);
+    expect(find.text('Fastest transit'), findsOneWidget);
     expect(find.textContaining('Cheapest'), findsNothing);
     expect(
       find.text(
@@ -103,7 +104,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.textContaining('Fastest'));
+    await tester.tap(find.text('Fastest'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
@@ -197,8 +198,9 @@ void main() {
         'route-a',
         'route-b',
         'route-c',
+        'walk-origin-destination',
       ]);
-      expect(state.routes, hasLength(3));
+      expect(state.routes, hasLength(4));
       expect(state.routes.first.tags, contains('Optimal'));
       expect(state.routes[1].tags, contains('Fastest'));
       expect(state.routes[2].tags, contains('Cheapest'));
@@ -263,6 +265,80 @@ void main() {
       expect(state.selectedRoute.fareForPassenger('Student'), 10);
     },
   );
+
+  testWidgets('walking is fastest overall when its estimate is shorter', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = await _walkingComparisonState(transitMinutes: 12);
+    addTearDown(state.dispose);
+    await _pumpWalkingComparison(tester, state);
+
+    final walkingRoute = state.routes.firstWhere(
+      (route) => route.legs.every((leg) => leg.transportMode == 'Walk'),
+    );
+    final transitRoute = state.routes.firstWhere(
+      (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
+    expect(walkingRoute.totalMinutes, lessThan(transitRoute.totalMinutes));
+    expect(walkingRoute.tags, contains('Fastest'));
+    expect(transitRoute.tags, contains('Fastest transit'));
+    expect(state.routes.first.id, walkingRoute.id);
+    expect(find.text('Fastest transit'), findsOneWidget);
+  });
+
+  testWidgets('transit remains fastest overall when its estimate is shorter', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = await _walkingComparisonState(transitMinutes: 2);
+    addTearDown(state.dispose);
+    await _pumpWalkingComparison(tester, state);
+
+    final walkingRoute = state.routes.firstWhere(
+      (route) => route.legs.every((leg) => leg.transportMode == 'Walk'),
+    );
+    final transitRoute = state.routes.firstWhere(
+      (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
+    expect(transitRoute.totalMinutes, lessThan(walkingRoute.totalMinutes));
+    expect(transitRoute.tags, contains('Fastest'));
+    expect(transitRoute.tags, isNot(contains('Fastest transit')));
+    expect(walkingRoute.tags, isNot(contains('Fastest')));
+    expect(state.routes.first.id, transitRoute.id);
+    expect(find.text('Fastest transit'), findsNothing);
+  });
+
+  testWidgets('walking alternative is shown without a zero transit fare', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = await _walkingComparisonState(transitMinutes: 12);
+    addTearDown(state.dispose);
+    await _pumpWalkingComparison(tester, state);
+
+    final walkingRoute = state.routes.firstWhere(
+      (route) => route.legs.every((leg) => leg.transportMode == 'Walk'),
+    );
+    expect(walkingRoute.fareForPassenger('Regular'), isNull);
+    expect(walkingRoute.legs.single.fareForPassenger('Regular'), isNull);
+    expect(find.text('No transit fare'), findsOneWidget);
+    expect(find.textContaining('₱0.00'), findsNothing);
+  });
+
+  testWidgets('road fare remains unavailable in route results', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = await _walkingComparisonState(transitMinutes: 12);
+    addTearDown(state.dispose);
+    await _pumpWalkingComparison(tester, state);
+
+    final transitRoute = state.routes.firstWhere(
+      (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
+    expect(transitRoute.fareForPassenger('Regular'), isNull);
+    expect(find.text('Fare unavailable'), findsOneWidget);
+    expect(find.textContaining('₱0.00'), findsNothing);
+  });
 
   testWidgets('route leg chips fit a narrow details panel', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -446,6 +522,104 @@ Future<void> _waitForApi(WidgetTester tester, QuickRouteState state) async {
   for (var attempt = 0; state.isApiRouteLoading && attempt < 10; attempt++) {
     await tester.pump(const Duration(milliseconds: 10));
   }
+}
+
+Future<QuickRouteState> _walkingComparisonState({
+  required int transitMinutes,
+}) async {
+  const originLocation = LatLng(14.56, 120.98);
+  const destinationLocation = LatLng(14.56168, 120.98);
+  final origin = Place(
+    id: 'walk-test-origin',
+    name: 'Origin',
+    area: 'Manila',
+    type: PlaceType.stop,
+    location: originLocation,
+  );
+  final destination = Place(
+    id: 'walk-test-destination',
+    name: 'Destination',
+    area: 'Manila',
+    type: PlaceType.stop,
+    location: destinationLocation,
+  );
+  final transitOrigin = _transitStop(
+    'walk-test-origin-stop',
+    'Origin stop',
+    latitude: originLocation.latitude,
+  );
+  final transitDestination = _transitStop(
+    'walk-test-destination-stop',
+    'Destination stop',
+    latitude: destinationLocation.latitude,
+  );
+  final planner = _FixtureTransitPlanner(
+    TransitApiPlan(
+      routes: [
+        _apiRoute(
+          id: 'road-route',
+          routeId: 'J-ROAD',
+          corridor: 'Test road route',
+          minutes: transitMinutes,
+          regularFare: null,
+          studentFare: null,
+          transfers: 0,
+          walkingMeters: 0,
+          origin: transitOrigin,
+          destination: transitDestination,
+        ),
+      ],
+      originStop: transitOrigin,
+      destinationStop: transitDestination,
+      dataSource: 'Fixture GTFS',
+      feedVintage: '2013–2015',
+      disclaimer: 'Fixture historical estimate.',
+    ),
+  );
+  final state = QuickRouteState(
+    routeGeometryService: FakeRouteGeometryService(),
+    gtfsLoader: () async {
+      throw const TransitDataException('Fixture feed unavailable.');
+    },
+    transitPlanner: planner,
+    clock: () => DateTime(2026, 6, 1, 6),
+  );
+  await state.transitDataReady;
+  state
+    ..setOriginPlace(origin)
+    ..setDestinationPlace(destination);
+  return state;
+}
+
+Future<void> _pumpWalkingComparison(
+  WidgetTester tester,
+  QuickRouteState state,
+) async {
+  await tester.pumpWidget(
+    QuickRouteScope(
+      notifier: state,
+      child: const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: _RouteResultsForTest(),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await _waitForApi(tester, state);
+  await tester.pumpAndSettle();
+}
+
+class _RouteResultsForTest extends StatelessWidget {
+  const _RouteResultsForTest();
+
+  @override
+  Widget build(BuildContext context) =>
+      RouteCardList(state: QuickRouteScope.of(context));
 }
 
 class _FixtureTransitPlanner extends TransitPlanner {

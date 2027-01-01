@@ -1108,11 +1108,15 @@ class QuickRouteState extends ChangeNotifier {
         break;
       }
     }
-    final rankedRoutes = _rankAndOrderRoutes(
-      candidates,
-      passengerType: _passengerType,
+    final rankedRoutes = _rankAndOrderRoutes([
+      ...candidates,
+      walkingRoute,
+    ], passengerType: _passengerType);
+    _routes = _withWalkingFallback(
+      rankedRoutes,
+      walkingRoute,
+      transitFallbacks: candidates,
     );
-    _routes = _withWalkingFallback(rankedRoutes, walkingRoute);
     _selectedRoute = rankedRoutes.firstWhere(
       (route) => route.tags.contains(previousRanking ?? 'Optimal'),
       orElse: () => _routes.firstWhere(
@@ -1209,11 +1213,15 @@ class QuickRouteState extends ChangeNotifier {
         return;
       }
       final walkingRoute = _walkingAlternative(origin, destination);
-      final rankedRoutes = _rankAndOrderRoutes(
-        matchingRoutes,
-        passengerType: _passengerType,
+      final rankedRoutes = _rankAndOrderRoutes([
+        ...matchingRoutes,
+        walkingRoute,
+      ], passengerType: _passengerType);
+      _routes = _withWalkingFallback(
+        rankedRoutes,
+        walkingRoute,
+        transitFallbacks: matchingRoutes,
       );
-      _routes = _withWalkingFallback(rankedRoutes, walkingRoute);
       _modeRoutes = _routes;
       _selectedRoute = rankedRoutes.firstWhere(
         (route) => route.id == _preferredApiRouteId,
@@ -1269,8 +1277,23 @@ class QuickRouteState extends ChangeNotifier {
 
   List<DemoRoute> _withWalkingFallback(
     List<DemoRoute> routes,
-    DemoRoute walkingRoute,
-  ) => [...routes, if (routes.length < 3) walkingRoute];
+    DemoRoute walkingRoute, {
+    Iterable<DemoRoute> transitFallbacks = const [],
+  }) {
+    final results = [...routes];
+    if (!results.any((route) => route.id == walkingRoute.id)) {
+      results.add(walkingRoute);
+    }
+    if (!results.any(_hasTransitLeg)) {
+      for (final route in transitFallbacks) {
+        if (_hasTransitLeg(route)) {
+          results.add(route);
+          break;
+        }
+      }
+    }
+    return results;
+  }
 
   List<DemoRoute> _rankAndOrderRoutes(
     Iterable<DemoRoute> candidates, {
@@ -1303,6 +1326,7 @@ class QuickRouteState extends ChangeNotifier {
     final optimalCandidates = uniqueRoutes
         .where(
           (route) =>
+              _hasTransitLeg(route) &&
               route.durationAvailable &&
               route.fareForPassenger(passengerType) != null,
         )
@@ -1315,6 +1339,11 @@ class QuickRouteState extends ChangeNotifier {
     final fastestCandidates = uniqueRoutes
         .where((route) => route.durationAvailable)
         .toList(growable: false);
+    final fastestTransitCandidates = uniqueRoutes
+        .where((route) => _hasTransitLeg(route) && route.durationAvailable)
+        .toList(growable: false);
+    final fastestRoute = _fastestRoute(fastestCandidates);
+    final fastestTransitRoute = _fastestRoute(fastestTransitCandidates);
     final cheapestCandidates = uniqueRoutes
         .where(
           (route) =>
@@ -1324,7 +1353,13 @@ class QuickRouteState extends ChangeNotifier {
         .toList(growable: false);
 
     addWinner(optimalRoute, 'Optimal');
-    addWinner(_fastestRoute(fastestCandidates), 'Fastest');
+    addWinner(fastestRoute, 'Fastest');
+    if (fastestRoute != null &&
+        !_hasTransitLeg(fastestRoute) &&
+        fastestTransitRoute != null &&
+        fastestRoute.totalMinutes < fastestTransitRoute.totalMinutes) {
+      addWinner(fastestTransitRoute, 'Fastest transit');
+    }
     addWinner(_cheapestRoute(cheapestCandidates, passengerType), 'Cheapest');
 
     if (orderedWinnerSignatures.isEmpty) return [uniqueRoutes.first];
@@ -1354,11 +1389,12 @@ class QuickRouteState extends ChangeNotifier {
   }
 
   DemoRoute _routeWithRankLabels(DemoRoute route, Set<String> rankings) {
-    const rankingLabels = {'Optimal', 'Fastest', 'Cheapest'};
+    const rankingLabels = {'Optimal', 'Fastest', 'Fastest transit', 'Cheapest'};
     final tags = route.tags.difference(rankingLabels)..addAll(rankings);
     final label = const [
       'Optimal',
       'Fastest',
+      'Fastest transit',
       'Cheapest',
     ].firstWhere(rankings.contains, orElse: () => route.label);
     return route.copyWith(
@@ -1721,6 +1757,7 @@ class QuickRouteState extends ChangeNotifier {
       endName: destination.name,
       distanceMeters: distanceMeters,
       instructions: 'Walk to ${destination.name}.',
+      fareAvailable: false,
     );
     return DemoRoute(
       id: 'walk-${origin.id}-${destination.id}',
@@ -1736,12 +1773,7 @@ class QuickRouteState extends ChangeNotifier {
       originPlace: origin,
       destinationPlace: destination,
       geometry: [origin.location, destination.location],
-      faresByPassengerType: const {
-        'Regular': 0,
-        'Student': 0,
-        'Senior': 0,
-        'PWD': 0,
-      },
+      faresByPassengerType: const {},
       departureTime: _departureTimeForChoice(),
       dataSource: 'Walking distance and time are estimates.',
     );

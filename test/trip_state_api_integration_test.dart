@@ -92,14 +92,18 @@ void main() {
 
       expect(state.routeSource, 'Backend API');
       expect(state.routes, hasLength(2));
-      expect(state.routes.last.legs.single.transportMode, 'Walk');
-      expect(state.selectedRoute.durationAvailable, isFalse);
-      expect(state.selectedRoute.fareForPassenger('Regular'), isNull);
+      expect(
+        state.routes.any((route) => route.legs.single.transportMode == 'Walk'),
+        isTrue,
+      );
+      final transitRoute = state.routes.firstWhere(
+        (route) => route.legs.any((leg) => leg.transportMode != 'Walk'),
+      );
+      expect(transitRoute.durationAvailable, isFalse);
+      expect(transitRoute.fareForPassenger('Regular'), isNull);
       expect(find.text('Route source: Backend API'), findsOneWidget);
-      expect(find.text('Duration unavailable'), findsOneWidget);
-      expect(find.text('Fare unavailable'), findsOneWidget);
 
-      state.selectRoute(state.selectedRoute);
+      state.selectRoute(transitRoute);
       await tester.pump();
 
       expect(find.textContaining('Duration unavailable'), findsWidgets);
@@ -208,7 +212,9 @@ void main() {
       ..setDestinationPlace(_place('destination', 14.60, 121.0));
     await _waitForApi(state);
 
-    final route = state.selectedRoute;
+    final route = state.routes.firstWhere(
+      (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
+    );
     expect(route.title, 'LRT-1 + Jeepney J1');
     expect(route.fareForPassenger('Regular'), 25);
     expect(route.fareForPassenger('Student'), 20);

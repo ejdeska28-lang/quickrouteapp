@@ -589,7 +589,12 @@ class RouteCardList extends StatelessWidget {
 }
 
 List<String> _rankingLabels(Set<String> rankings) => [
-  for (final label in const ['Optimal', 'Fastest', 'Cheapest'])
+  for (final label in const [
+    'Optimal',
+    'Fastest',
+    'Fastest transit',
+    'Cheapest',
+  ])
     if (rankings.contains(label))
       label == 'Cheapest' ? 'Cheapest transit' : label,
 ];
@@ -702,6 +707,7 @@ class RouteDetailView extends StatelessWidget {
     final route = state.selectedRoute;
     final rankings = _rankingLabels(route.tags);
     final selectedFare = route.fareForPassenger(state.passengerType);
+    final selectedFareLabel = _routeFareLabel(state, route);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -750,9 +756,9 @@ class RouteDetailView extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     route.durationAvailable
-                        ? '${route.totalMinutes} min · ${_formatFare(selectedFare)} · '
+                        ? '${route.totalMinutes} min · $selectedFareLabel · '
                               'Arrive ${route.arrivalTimeLabel}'
-                        : 'Duration unavailable · ${_formatFare(selectedFare)} · '
+                        : 'Duration unavailable · $selectedFareLabel · '
                               'Arrival unavailable',
                     style: const TextStyle(
                       color: Color(0xFF35252A),
@@ -874,8 +880,7 @@ class _RouteOptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = identical(state.selectedRoute, route);
-    final fare = _passengerFare(state, route);
-    final fareLabel = _formatFare(fare);
+    final fareLabel = _routeFareLabel(state, route);
     final durationLabel = route.durationAvailable
         ? '${route.totalMinutes} min'
         : 'Duration unavailable';
@@ -1722,6 +1727,12 @@ double? _passengerFare(QuickRouteState state, DemoRoute route) =>
 
 String _formatFare(double? value) =>
     value == null ? 'Fare unavailable' : '₱${value.toStringAsFixed(2)}';
+
+String _routeFareLabel(QuickRouteState state, DemoRoute route) =>
+    route.legs.isNotEmpty &&
+        route.legs.every((leg) => leg.transportMode == 'Walk')
+    ? 'No transit fare'
+    : _formatFare(_passengerFare(state, route));
 
 String _fareSavingsSummary(
   DemoRoute route,
