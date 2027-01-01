@@ -63,6 +63,85 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('draws road-routed transit geometry as an approximation', (
+    tester,
+  ) async {
+    const geometry = [
+      LatLng(14.58, 120.98),
+      LatLng(14.59, 120.99),
+      LatLng(14.60, 121.00),
+    ];
+    const ride = Segment(
+      transportMode: 'Jeepney',
+      origin: 'Origin',
+      destination: 'Destination',
+      direction: 'Jeepney',
+      estimatedMinutes: 10,
+      fare: 20,
+      geometry: geometry,
+      geometryIsApproximate: true,
+      geometryIsRoutedApproximation: true,
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: SizedBox(
+          width: 400,
+          height: 600,
+          child: RouteMapPanel(
+            origin: LatLng(14.58, 120.98),
+            destination: LatLng(14.60, 121.00),
+            legs: [ride],
+          ),
+        ),
+      ),
+    );
+
+    final polylines = tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .children
+        .whereType<PolylineLayer>()
+        .expand((layer) => layer.polylines);
+    expect(
+      polylines.any((line) => line.points.length == geometry.length),
+      isTrue,
+    );
+  });
+
+  testWidgets('does not draw a straight-line transit fallback', (tester) async {
+    const ride = Segment(
+      transportMode: 'Jeepney',
+      origin: 'Origin',
+      destination: 'Destination',
+      direction: 'Jeepney',
+      estimatedMinutes: 10,
+      fare: 20,
+      geometry: [LatLng(14.58, 120.98), LatLng(14.60, 121.00)],
+      geometryIsApproximate: true,
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: SizedBox(
+          width: 400,
+          height: 600,
+          child: RouteMapPanel(
+            origin: LatLng(14.58, 120.98),
+            destination: LatLng(14.60, 121.00),
+            legs: [ride],
+          ),
+        ),
+      ),
+    );
+
+    final polylines = tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .children
+        .whereType<PolylineLayer>()
+        .expand((layer) => layer.polylines);
+    expect(polylines, isEmpty);
+  });
+
   testWidgets('boarding markers use itinerary stops, not shape vertices', (
     tester,
   ) async {

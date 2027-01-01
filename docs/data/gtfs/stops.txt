@@ -243,7 +243,7 @@ LTFRB_1650,,"A F. Torres, Manila",,14.6013,120.98,,,0,,0
 LTFRB_1651,,"Ayala Blvd / Taft Avenue Intersection, Manila",,14.5861,120.983,,,0,,0
 LTFRB_1652,,"Taft Ave / T.M. Kalaw Intersection, Manila",,14.5836,120.984,,,0,,0
 LTFRB_1653,,"Taft Ave / Padre Faura Intersection, Manila",,14.5799,120.986,,,0,,0
-LTFRB_1654,,"Traft Avenue, Maila",,14.5816,120.985,,,0,,0
+LTFRB_1654,,"Taft Avenue, Manila",,14.5816,120.985,,,0,,0
 LTFRB_1655,,"Taft Ave / Josefa Llanes Escoda Intersection, Manila",,14.5773,120.988,,,0,,0
 LTFRB_1656,,"Padre Faura / General Luna Street Intersection, Manila",,14.5806,120.988,,,0,,0
 LTFRB_1657,,"Josefa Llanes Escoda / Felipe Agoncillo Intersection, Manila",,14.578,120.989,,,0,,0

@@ -32,6 +32,52 @@ class FareRange {
       maximum != null &&
       (status == 'available' || status == 'provisional');
 
+  FareRange? forPassenger(String passenger) {
+    final passengerKey = switch (passenger) {
+      'Regular' => 'regular',
+      'Student' => 'student',
+      'Senior' || 'PWD / Senior' || 'PWD / Senior Citizen' => 'senior',
+      'PWD' => 'pwd',
+      _ => null,
+    };
+    if (passengerKey == null) return null;
+    if (passengerKey == 'regular') {
+      return hasAmountRange ? this : null;
+    }
+
+    final discountedRanges = fareBasis['discounted_ranges'];
+    if (discountedRanges is! Map) return null;
+    final selectedRange = discountedRanges[passengerKey];
+    if (selectedRange is! Map) return null;
+    final minimum = selectedRange['minimum'];
+    final maximum = selectedRange['maximum'];
+    if (minimum is! num ||
+        maximum is! num ||
+        !minimum.isFinite ||
+        !maximum.isFinite ||
+        minimum < 0 ||
+        minimum > maximum) {
+      return null;
+    }
+    return FareRange(
+      currency: currency,
+      minimum: minimum.toDouble(),
+      maximum: maximum.toDouble(),
+      status: status,
+      fareBasis: Map.unmodifiable({
+        ...fareBasis,
+        'passenger': passengerKey,
+        'discounts_included': true,
+      }),
+      distanceSource: distanceSource,
+      distanceStatus: distanceStatus,
+      availabilityReasons: availabilityReasons,
+      assumptions: assumptions,
+      fractionalDistanceMethod: fractionalDistanceMethod,
+      note: note,
+    );
+  }
+
   factory FareRange.fromJson(Map<String, dynamic> json) {
     final minimum = _optionalFareAmount(json, 'minimum');
     final maximum = _optionalFareAmount(json, 'maximum');

@@ -64,6 +64,8 @@ class TransitRide {
     this.fareQuote,
     this.geometry,
     this.geometryIsApproximate = true,
+    this.stops = const [],
+    this.serviceStatus,
   });
 
   final TransitRoute route;
@@ -75,6 +77,8 @@ class TransitRide {
   final TransitApiFareQuote? fareQuote;
   final List<LatLng>? geometry;
   final bool geometryIsApproximate;
+  final List<TransitStop> stops;
+  final String? serviceStatus;
 
   factory TransitRide.fromJson(Map<String, dynamic> json) {
     final mode = switch (_stringField(json, 'mode')) {
@@ -86,6 +90,21 @@ class TransitRide {
         'The transit API returned an unsupported transit mode.',
       ),
     };
+    final boardingStop = TransitStop.fromJson(
+      _objectField(json, 'boarding_stop'),
+    );
+    final alightingStop = TransitStop.fromJson(
+      _objectField(json, 'alighting_stop'),
+    );
+    final stopsValue = json['stops'];
+    final stops = stopsValue is List
+        ? List<TransitStop>.unmodifiable(
+            stopsValue.map(
+              (stop) =>
+                  TransitStop.fromJson(_objectValue(stop, 'transit stop')),
+            ),
+          )
+        : const <TransitStop>[];
     return TransitRide(
       route: TransitRoute(
         id: _stringField(json, 'route_id'),
@@ -94,8 +113,8 @@ class TransitRide {
         mode: mode,
         fareClass: _optionalStringField(json, 'fare_class'),
       ),
-      boardingStop: TransitStop.fromJson(_objectField(json, 'boarding_stop')),
-      alightingStop: TransitStop.fromJson(_objectField(json, 'alighting_stop')),
+      boardingStop: boardingStop,
+      alightingStop: alightingStop,
       stopCount: _intField(json, 'stop_count'),
       estimatedMinutes: _optionalIntField(json, 'estimated_minutes'),
       waitMinutes: _optionalIntField(json, 'wait_minutes'),
@@ -107,6 +126,10 @@ class TransitRide {
           : _geometryField(json['geometry']),
       geometryIsApproximate:
           _optionalStringField(json, 'geometry_source') != 'gtfs_shape',
+      stops: stops.length >= 2
+          ? stops
+          : List.unmodifiable([boardingStop, alightingStop]),
+      serviceStatus: _optionalStringField(json, 'service_status'),
     );
   }
 }

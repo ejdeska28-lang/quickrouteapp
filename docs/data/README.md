@@ -114,8 +114,11 @@ The planners only return map geometry when the selected ride's shape reference
 is unambiguous, stop order follows the shape, each stop is within 200 metres of
 it, and adjacent shape points are no more than 5 kilometres apart. Otherwise
 they keep the itinerary's boarding and alighting stops but do not draw a
-transit polyline. These limits validate data consistency; they do not verify
-that a historical path is currently operated.
+backend GTFS-shape polyline. The Flutter client can request an OSRM driving
+approximation through ordered bus/jeepney stops when no shape is available;
+that road-routed line is distinct from a verified operator path. These limits
+validate data consistency; they do not verify that a historical path is
+currently operated.
 
 The optional map-detail overlay uses the 16 stop records whose names end in
 `LRT` as station markers. It is a historical, Manila-only subset from the

@@ -326,7 +326,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             lines: [
               for (final route in otherRoutes)
                 for (final segment in route.segments)
-                  if (segment.path.length > 1 && !segment.geometryIsApproximate)
+                  if (segment.path.length > 1 && _canDrawSegment(segment))
                     for (final dash in _patternPaths(
                       segment.path,
                       _unselectedPatternMode(segment.transportMode),
@@ -341,7 +341,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
                 for (final entry in ridingLegs)
                   if (entry.value.geometry != null &&
                       entry.value.geometry!.length > 1 &&
-                      !entry.value.geometryIsApproximate) ...[
+                      _canDrawSegment(entry.value)) ...[
                     for (final pathPart in _patternPaths(
                       entry.value.geometry!,
                       entry.value.transportMode,
@@ -487,7 +487,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
             polylines: [
               for (final route in otherRoutes)
                 for (final segment in route.segments)
-                  if (segment.path.length > 1 && !segment.geometryIsApproximate)
+                  if (segment.path.length > 1 && _canDrawSegment(segment))
                     Polyline(
                       points: segment.path,
                       strokeWidth: 3,
@@ -503,7 +503,7 @@ class _RouteMapPanelState extends State<RouteMapPanel> {
               for (final entry in ridingLegs)
                 if (entry.value.geometry != null &&
                     entry.value.geometry!.length > 1 &&
-                    !entry.value.geometryIsApproximate) ...[
+                    _canDrawSegment(entry.value)) ...[
                   Polyline(
                     points: entry.value.geometry!,
                     strokeWidth: 9,
@@ -730,6 +730,9 @@ StrokePattern _unselectedRoutePattern(String mode) => switch (mode) {
 StrokePattern _ridePattern(TransportLeg leg) => leg.geometryIsApproximate
     ? StrokePattern.dashed(segments: const [5, 5])
     : _modePattern(leg.transportMode);
+
+bool _canDrawSegment(TransportLeg segment) =>
+    !segment.geometryIsApproximate || segment.geometryIsRoutedApproximation;
 
 class _StopMarker extends StatelessWidget {
   const _StopMarker({required this.icon, required this.description});

@@ -231,7 +231,7 @@ void main() {
             .any((leg) => leg.transportMode != 'Walk'),
         isTrue,
       );
-      expect(find.text('Jeepney via España Blvd'), findsOneWidget);
+      expect(find.text('Jeepney J-A · via España Blvd'), findsOneWidget);
       expect(find.text('Route J-A'), findsOneWidget);
       expect(state.routes.first.fareForPassenger('Regular'), 50);
 
@@ -249,7 +249,12 @@ void main() {
         [100, 100],
       );
       expect(find.text('Ride 6 stops · 15 min · ₱80.00'), findsOneWidget);
-      expect(find.text('Get off at Destination'), findsOneWidget);
+      expect(
+        state.selectedRoute.legs
+            .singleWhere((leg) => leg.transportMode != 'Walk')
+            .endName,
+        startsWith('Destination'),
+      );
       expect(find.byIcon(Icons.trip_origin), findsOneWidget);
 
       await state.setPassengerType('Student');

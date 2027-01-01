@@ -120,6 +120,8 @@ class Ride:
         self,
         departure_time: datetime,
         calendars: dict[str, ServiceCalendar],
+        *,
+        allow_unconfirmed_late_night_road: bool = False,
     ) -> tuple[int | None, int] | None:
         second_of_day = (
             departure_time.hour * 3600
@@ -150,6 +152,18 @@ class Ride:
             available.append(schedule)
 
         if not available:
+            if (
+                allow_unconfirmed_late_night_road
+                and self.route.mode in ("bus", "jeepney")
+                and (departure_time.hour >= 23 or departure_time.hour < 5)
+            ):
+                durations = sorted(
+                    schedule.duration_minutes
+                    for schedule in self.schedules
+                    if schedule.duration_minutes is not None
+                )
+                if durations:
+                    return durations[len(durations) // 2], 0
             return None
         durations = [
             schedule.duration_minutes
@@ -604,7 +618,11 @@ class TransitData:
                 candidates.append(rides)
 
         for first_ride in self.rides_by_origin.get(origin_stop_id, []):
-            first_estimate = first_ride.estimate(departure_time, self.calendars)
+            first_estimate = first_ride.estimate(
+                departure_time,
+                self.calendars,
+                allow_unconfirmed_late_night_road=True,
+            )
             if first_estimate is None:
                 continue
             if first_ride.stops[-1].id == destination_stop_id:
@@ -623,6 +641,7 @@ class TransitData:
                     and next_ride.estimate(
                         transfer_departure,
                         self.calendars,
+                        allow_unconfirmed_late_night_road=True,
                     )
                     is not None
                 ):
@@ -646,7 +665,11 @@ class TransitData:
         ride_responses = []
         ride_departure = departure_time
         for ride in rides:
-            estimate = ride.estimate(ride_departure, self.calendars)
+            estimate = ride.estimate(
+                ride_departure,
+                self.calendars,
+                allow_unconfirmed_late_night_road=True,
+            )
             ride_responses.append(
                 _ride_response(ride, ride_departure, self.calendars)
             )
@@ -675,7 +698,11 @@ class TransitData:
             ride_minutes = 0
             duration_available = True
             for ride in candidate.rides:
-                estimate = ride.estimate(ride_departure, self.calendars)
+                estimate = ride.estimate(
+                    ride_departure,
+                    self.calendars,
+                    allow_unconfirmed_late_night_road=True,
+                )
                 if estimate is None or estimate[0] is None:
                     duration_available = False
                     break
@@ -1454,10 +1481,23 @@ def _ride_response(
     calendars: dict[str, ServiceCalendar] | None = None,
 ) -> dict[str, object]:
     estimate = (
-        ride.estimate(departure_time, calendars or {})
+        ride.estimate(
+            departure_time,
+            calendars or {},
+            allow_unconfirmed_late_night_road=True,
+        )
         if departure_time is not None
         else None
     )
+    service_status = None
+    if (
+        departure_time is not None
+        and ride.route.mode in ("bus", "jeepney")
+        and (departure_time.hour >= 23 or departure_time.hour < 5)
+        and ride.estimate(departure_time, calendars or {}) is None
+        and estimate is not None
+    ):
+        service_status = "late_night_unconfirmed"
     return {
         "route_id": ride.route.id,
         "route_name": ride.route.short_name,
@@ -1470,10 +1510,15 @@ def _ride_response(
         "stop_count": len(ride.stops) - 1,
         "estimated_minutes": estimate[0] if estimate is not None else None,
         "wait_minutes": (
-            estimate[1]
-            if estimate is not None and estimate[0] is not None
-            else None
+            None
+            if service_status == "late_night_unconfirmed"
+            else (
+                estimate[1]
+                if estimate is not None and estimate[0] is not None
+                else None
+            )
         ),
+        "service_status": service_status,
         "geometry": (
             [
                 {"latitude": latitude, "longitude": longitude}

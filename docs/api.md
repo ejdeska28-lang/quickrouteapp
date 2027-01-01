@@ -47,6 +47,13 @@ during preparation and do not confirm that a route currently operates.
 `estimate_disclaimer` explicitly labels routes as historical estimates and
 states that current operation is unconfirmed. Official operating-hour
 references, where available, are not live departures or service-status data.
+For bus and jeepney legs requested between 23:00 and 05:00, the planner may
+include a historical ride-duration estimate even when the feed has no active
+service window. These legs are marked
+`service_status: "late_night_unconfirmed"` and have a `null` wait estimate.
+Their route arrival estimate excludes that unknown wait and does not confirm
+that a vehicle is operating. Other legs return `service_status: null` when no
+special status applies.
 `walking_distance_meters` is the straight-line distance from each endpoint to
 its snapped stop, summed as an access/egress estimate; it is not pedestrian
 route geometry.
@@ -61,6 +68,10 @@ segment, in addition to the existing `boarding_stop` and `alighting_stop`
 fields. Existing `route_id`, `route_name`, `route_long_name`, and `mode` fields
 identify the source route; route names and historical stop order are not proof
 of current service.
+The Flutter client may request an OSRM driving geometry through each ordered
+stop when a bus or jeepney has no usable GTFS shape. Such lines are explicitly
+road-routed approximations, not verified operator paths. Walking access and
+egress are routed separately with a pedestrian profile.
 
 Road-leg fares use a separate distance calculation and never use the displayed
 stop-to-stop straight-line estimate. For a bus or jeepney with an explicit

@@ -1226,7 +1226,7 @@ class _SavedTripsTab extends StatelessWidget {
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                       Text(
-                        '₱${route.fareForPassenger(state.passengerType)?.toStringAsFixed(2) ?? 'Unavailable'}',
+                        _savedRouteFareLabel(state, route),
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                       Text(
@@ -1333,6 +1333,32 @@ String _routeModes(DemoRoute route) => route.legs
     .map((leg) => leg.transportMode)
     .toSet()
     .join(' · ');
+
+String _savedRouteFareLabel(QuickRouteState state, DemoRoute route) {
+  final range =
+      route.fareRangeForPassenger(state.passengerType) ?? route.fareRange;
+  if (range != null && range.hasAmountRange) {
+    if (range.status == 'available' && range.minimum == range.maximum) {
+      final fare = route.fareForPassenger(state.passengerType);
+      return fare == null ? '₱Unavailable' : '₱${fare.toStringAsFixed(2)}';
+    }
+    final passenger = switch (range.fareBasis['passenger']) {
+      'student' => 'Student',
+      'senior' => 'Senior',
+      'pwd' => 'PWD',
+      _ => 'Regular',
+    };
+    final estimateLabel = range.status == 'provisional'
+        ? 'Estimated · Provisional'
+        : 'Estimated';
+    final currency = range.currency == 'PHP' ? '₱' : '${range.currency ?? ''} ';
+    return '$estimateLabel · $passenger '
+        '$currency${range.minimum!.toStringAsFixed(2)}–'
+        '$currency${range.maximum!.toStringAsFixed(2)}';
+  }
+  final fare = route.fareForPassenger(state.passengerType);
+  return fare == null ? '₱Unavailable' : '₱${fare.toStringAsFixed(2)}';
+}
 
 String _savedDateLabel(DateTime? savedAt) {
   if (savedAt == null) return 'Saved date unavailable';

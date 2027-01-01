@@ -607,21 +607,38 @@ class _RouteModeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final modeTotals = <String, _ModeBarEntry>{};
+    final entries = <_ModeBarEntry>[];
     for (final segment in route.segments) {
-      final previous = modeTotals[segment.transportMode];
-      modeTotals[segment.transportMode] = _ModeBarEntry(
-        durationMinutes:
-            (previous?.durationMinutes ?? 0) +
-            (segment.durationAvailable ? segment.durationMinutes : 0),
-        durationAvailable:
-            (previous?.durationAvailable ?? true) && segment.durationAvailable,
+      if (segment.transportMode != 'Walk') {
+        final wait = segment.waitMinutes;
+        if (wait != null && wait > 0) {
+          entries.add(
+            _ModeBarEntry(
+              label: 'Wait',
+              mode: 'Wait',
+              durationMinutes: wait,
+              durationAvailable: true,
+              isWait: true,
+            ),
+          );
+        }
+      }
+      entries.add(
+        _ModeBarEntry(
+          label: segment.transportMode == 'Walk'
+              ? 'Walk to ${_shortStopName(segment.endName)}'
+              : _transportLabel(segment.transportMode),
+          mode: segment.transportMode,
+          durationMinutes: segment.durationMinutes,
+          durationAvailable: segment.durationAvailable,
+        ),
       );
     }
-    if (modeTotals.isEmpty) return const SizedBox.shrink();
-    final totalMinutes = modeTotals.values.fold<int>(
+    if (entries.isEmpty) return const SizedBox.shrink();
+    final totalMinutes = entries.fold<int>(
       0,
-      (total, entry) => total + entry.durationMinutes,
+      (total, entry) =>
+          total + (entry.durationAvailable ? entry.durationMinutes : 0),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -630,12 +647,15 @@ class _RouteModeBar extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           child: Row(
             children: [
-              for (final entry in modeTotals.entries)
+              for (final entry in entries)
                 Expanded(
-                  flex: totalMinutes == 0 || entry.value.durationMinutes == 0
+                  flex:
+                      totalMinutes == 0 ||
+                          !entry.durationAvailable ||
+                          entry.durationMinutes == 0
                       ? 1
-                      : entry.value.durationMinutes,
-                  child: Container(height: 8, color: _modeBarColor(entry.key)),
+                      : entry.durationMinutes,
+                  child: Container(height: 8, color: entry.color),
                 ),
             ],
           ),
@@ -645,29 +665,31 @@ class _RouteModeBar extends StatelessWidget {
           spacing: 10,
           runSpacing: 4,
           children: [
-            for (final entry in modeTotals.entries)
+            for (final entry in entries)
               Tooltip(
                 message:
-                    '${_transportLabel(entry.key)} · '
-                    '${entry.value.durationAvailable ? '${entry.value.durationMinutes} min' : 'duration unavailable'}',
+                    '${entry.label} · '
+                    '${entry.durationAvailable ? '${entry.durationMinutes} min' : 'duration unavailable'}',
                 child: Semantics(
                   container: true,
                   label:
-                      '${_transportLabel(entry.key)}, '
-                      '${entry.value.durationAvailable ? '${entry.value.durationMinutes} minutes' : 'duration unavailable'}',
+                      '${entry.label}, '
+                      '${entry.durationAvailable ? '${entry.durationMinutes} minutes' : 'duration unavailable'}',
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        _transportIcon(entry.key),
-                        color: _modeBarColor(entry.key),
+                        entry.isWait
+                            ? Icons.schedule
+                            : _transportIcon(entry.mode),
+                        color: entry.color,
                         size: 15,
                       ),
                       const SizedBox(width: 3),
                       Flexible(
                         child: Text(
-                          '${_transportLabel(entry.key)} · '
-                          '${entry.value.durationAvailable ? '${entry.value.durationMinutes} min' : 'N/A'}',
+                          '${entry.label} · '
+                          '${entry.durationAvailable ? '${entry.durationMinutes} min' : 'N/A'}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -690,12 +712,47 @@ class _RouteModeBar extends StatelessWidget {
 
 class _ModeBarEntry {
   const _ModeBarEntry({
+    required this.label,
+    required this.mode,
     required this.durationMinutes,
     required this.durationAvailable,
+    this.isWait = false,
   });
 
+  final String label;
+  final String mode;
   final int durationMinutes;
   final bool durationAvailable;
+  final bool isWait;
+
+  Color get color => isWait ? const Color(0xFF73666A) : _modeBarColor(mode);
+}
+
+class _LateNightServiceNotice extends StatelessWidget {
+  const _LateNightServiceNotice();
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.only(top: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.info_outline, size: 16, color: Color(0xFF8A5A16)),
+        SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            'Late-night service unconfirmed. Wait time is unknown, so the '
+            'arrival estimate excludes any wait.',
+            style: TextStyle(
+              color: Color(0xFF735322),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class RouteDetailView extends StatelessWidget {
@@ -768,6 +825,8 @@ class RouteDetailView extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   _RouteModeBar(route: route),
+                  if (route.hasUnconfirmedLateNightService)
+                    const _LateNightServiceNotice(),
                   const SizedBox(height: 10),
                   if (route.fareRange?.status == 'unavailable' &&
                       route.fareRange?.note?.trim().isNotEmpty == true)
@@ -832,7 +891,7 @@ class RouteDetailView extends StatelessWidget {
         const SizedBox(height: 6),
         StepList(state: state),
         const SizedBox(height: 8),
-        _FareBasisFootnote(route: route),
+        _FareBasisFootnote(route: route, passengerType: state.passengerType),
         _Lrt1ServiceHoursReference(route: route),
       ],
     );
@@ -980,6 +1039,8 @@ class _RouteOptionCard extends StatelessWidget {
                 ),
               const SizedBox(height: 8),
               _RouteModeBar(route: route),
+              if (route.hasUnconfirmedLateNightService)
+                const _LateNightServiceNotice(),
               const SizedBox(height: 8),
               if (route.fareRange?.status == 'unavailable' &&
                   route.fareRange?.note?.trim().isNotEmpty == true)
@@ -1045,14 +1106,16 @@ class _RouteStrategyBadge extends StatelessWidget {
 }
 
 class _FareBasisFootnote extends StatelessWidget {
-  const _FareBasisFootnote({required this.route});
+  const _FareBasisFootnote({required this.route, required this.passengerType});
 
   final DemoRoute route;
+  final String passengerType;
 
   @override
   Widget build(BuildContext context) {
     final details = <String>{};
-    final routeFareRange = route.fareRange;
+    final routeFareRange =
+        route.fareRangeForPassenger(passengerType) ?? route.fareRange;
     if (routeFareRange != null) {
       details.add(_fareRangeDetails('Route', routeFareRange));
     }
@@ -1066,7 +1129,9 @@ class _FareBasisFootnote extends StatelessWidget {
       if (quote.note?.trim() case final note? when note.isNotEmpty) {
         details.add(note);
       }
-      if (quote.fareRange case final fareRange?) {
+      final fareRange =
+          quote.fareRange?.forPassenger(passengerType) ?? quote.fareRange;
+      if (fareRange != null) {
         details.add(_fareRangeDetails('Leg', fareRange));
       }
     }
@@ -1363,8 +1428,17 @@ class _TimelineSegmentRow extends StatelessWidget {
     }
     final stopCount = segment.stopCount;
     final stopLabel = stopCount == 1 ? 'stop' : 'stops';
+    final fareRange = segment.fareQuote?.fareRange?.forPassenger(
+      state.passengerType,
+    );
+    final fareLabel =
+        _fareRangeLabel(fareRange) ??
+        _formatFare(segment.fareForPassenger(state.passengerType));
+    final serviceNote = segment.serviceStatus == 'late_night_unconfirmed'
+        ? ' · Late-night service unconfirmed; wait unknown'
+        : '';
     return 'Ride $stopCount $stopLabel · $duration · '
-        '${_formatFare(segment.fareForPassenger(state.passengerType))}';
+        '$fareLabel$serviceNote';
   }
 
   String get _line3 =>
@@ -1631,6 +1705,7 @@ String _routeDisplayTitle(RouteOption route) {
 String _rideInstructionName(Segment segment) {
   final mode = _transportLabel(segment.transportMode);
   final direction = _cleanRouteDirection(segment.direction);
+  final routeCode = _cleanRouteDirection(segment.routeCode ?? '');
   final directionKey = _routeNameKey(direction);
   final modeKey = _routeNameKey(mode);
   final routeIdKey = _routeNameKey(segment.routeName);
@@ -1643,9 +1718,16 @@ String _rideInstructionName(Segment segment) {
       directionKey == modeKey ||
       directionKey == routeIdKey ||
       looksLikeRouteId) {
-    return mode;
+    return routeCode.isNotEmpty && _routeNameKey(routeCode) != modeKey
+        ? '$mode $routeCode'
+        : mode;
   }
-  return '$mode via $direction';
+  final routeLabel = routeCode.isNotEmpty && _routeNameKey(routeCode) != modeKey
+      ? '$mode $routeCode'
+      : mode;
+  return routeLabel == mode
+      ? '$mode via $direction'
+      : '$routeLabel · via $direction';
 }
 
 String _routeNameKey(String value) =>
@@ -1669,10 +1751,6 @@ String _cleanPlaceText(String value, {required bool removeStationSuffix}) {
       )
       .replaceAll(
         RegExp(r'\s*,?\s*Intersection(?=,|$)', caseSensitive: false),
-        '',
-      )
-      .replaceAll(
-        RegExp(r',\s*(Manila|Quezon City)$', caseSensitive: false),
         '',
       );
   if (removeStationSuffix) {
@@ -1717,11 +1795,11 @@ String _routePlaceName({
 
 List<String> _routeIdentifiers(RouteOption route) => {
   for (final segment in route.segments)
-    if (segment.transportMode != 'Walk' &&
-        segment.routeName.trim().isNotEmpty &&
-        _routeNameKey(segment.routeName) !=
-            _routeNameKey(segment.transportMode))
-      segment.routeName.trim(),
+    if (segment.transportMode != 'Walk')
+      if ((segment.routeCode ?? segment.routeName).trim().isNotEmpty &&
+          _routeNameKey(segment.routeCode ?? segment.routeName) !=
+              _routeNameKey(segment.transportMode))
+        (segment.routeCode ?? segment.routeName).trim(),
 }.toList(growable: false);
 
 IconData _transportIcon(String mode) => switch (mode) {
@@ -1766,21 +1844,36 @@ String _routeFareLabel(QuickRouteState state, DemoRoute route) =>
     route.legs.isNotEmpty &&
         route.legs.every((leg) => leg.transportMode == 'Walk')
     ? 'No transit fare'
-    : _fareRangeLabel(route.fareRange) ??
+    : _fareRangeLabel(
+            route.fareRangeForPassenger(state.passengerType) ?? route.fareRange,
+          ) ??
           _formatFare(_passengerFare(state, route));
 
 String? _fareRangeLabel(FareRange? range) {
   if (range == null || !range.hasAmountRange) return null;
+  if (range.status == 'available' && range.minimum == range.maximum) {
+    return null;
+  }
+  final passenger = switch (range.fareBasis['passenger']) {
+    'student' => 'Student',
+    'senior' => 'Senior',
+    'pwd' => 'PWD',
+    _ => 'Regular',
+  };
+  final estimateLabel = range.status == 'provisional'
+      ? 'Estimated · Provisional'
+      : 'Estimated';
   final currency = range.currency == 'PHP' ? '₱' : '${range.currency ?? ''} ';
-  return 'Estimated · Provisional · Regular $currency'
+  return '$estimateLabel · $passenger $currency'
       '${range.minimum!.toStringAsFixed(2)}–'
       '$currency${range.maximum!.toStringAsFixed(2)}';
 }
 
 String _fareRangeDetails(String label, FareRange range) {
   final details = <String>['$label fare range: ${range.status}'];
-  if (range.hasAmountRange) {
-    details.add(_fareRangeLabel(range)!);
+  final rangeLabel = _fareRangeLabel(range);
+  if (rangeLabel != null) {
+    details.add(rangeLabel);
   }
   if (range.distanceSource != null || range.distanceStatus != null) {
     details.add(

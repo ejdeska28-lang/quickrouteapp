@@ -76,4 +76,46 @@ void main() {
       throwsA(isA<OsrmRoutingException>()),
     );
   });
+
+  test('routes through ordered transit-stop waypoints', () async {
+    late Uri requestUri;
+    final service = OsrmRoutingService(
+      client: MockClient((request) async {
+        requestUri = request.url;
+        return http.Response(
+          jsonEncode({
+            'code': 'Ok',
+            'routes': [
+              {
+                'distance': 1000,
+                'duration': 300,
+                'geometry': {
+                  'type': 'LineString',
+                  'coordinates': [
+                    [120.98, 14.58],
+                    [120.99, 14.59],
+                    [121.0, 14.60],
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+      drivingBaseUri: Uri.https('routing.test', '/route/v1/driving'),
+    );
+
+    await service.routeThrough(
+      origin: const LatLng(14.58, 120.98),
+      waypoints: const [LatLng(14.59, 120.99)],
+      destination: const LatLng(14.60, 121.0),
+      profile: OsrmProfile.driving,
+    );
+
+    expect(
+      requestUri.path,
+      '/route/v1/driving/120.980000,14.580000;120.990000,14.590000;121.000000,14.600000',
+    );
+  });
 }

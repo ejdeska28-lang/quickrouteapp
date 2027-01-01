@@ -42,8 +42,11 @@ class Segment {
     this.intermediateStops = const [],
     this.fareQuote,
     this.geometryIsApproximate = false,
+    this.geometryIsRoutedApproximation = false,
     this.waitMinutes,
     String? routeName,
+    this.routeCode,
+    this.serviceStatus,
     String? startName,
     String? endName,
     this._distanceMeters,
@@ -69,8 +72,11 @@ class Segment {
   final List<Place> intermediateStops;
   final FareQuote? fareQuote;
   final bool geometryIsApproximate;
+  final bool geometryIsRoutedApproximation;
   final int? waitMinutes;
   final String routeName;
+  final String? routeCode;
+  final String? serviceStatus;
   final String startName;
   final String endName;
   final int? _distanceMeters;
@@ -109,7 +115,9 @@ class Segment {
     int? estimatedMinutes,
     int? walkingDistance,
     int? distanceMeters,
+    FareQuote? fareQuote,
     bool? geometryIsApproximate,
+    bool? geometryIsRoutedApproximation,
     bool? durationAvailable,
     int? waitMinutes,
   }) => Segment(
@@ -126,12 +134,16 @@ class Segment {
     geometry: geometry ?? this.geometry,
     intermediateStops: intermediateStops,
     routeName: routeName,
+    routeCode: routeCode,
+    serviceStatus: serviceStatus,
     startName: startName,
     endName: endName,
     distanceMeters: distanceMeters ?? _distanceMeters,
     instructions: _instructions,
-    fareQuote: fareQuote,
+    fareQuote: fareQuote ?? this.fareQuote,
     geometryIsApproximate: geometryIsApproximate ?? this.geometryIsApproximate,
+    geometryIsRoutedApproximation:
+        geometryIsRoutedApproximation ?? this.geometryIsRoutedApproximation,
     waitMinutes: waitMinutes ?? this.waitMinutes,
     durationAvailable: durationAvailable ?? this.durationAvailable,
     fareAvailable: fareAvailable,
@@ -231,7 +243,74 @@ class RouteOption {
 
   double? fareForPassenger(String passenger) => farePerPassengerType[passenger];
 
+  FareRange? fareRangeForPassenger(String passenger) {
+    final regularRange = fareRange;
+    if (regularRange == null || !regularRange.hasAmountRange) return null;
+    if (passenger == 'Regular') return regularRange;
+
+    final directRange = regularRange.forPassenger(passenger);
+    if (directRange != null) return directRange;
+
+    final passengerKey = switch (passenger) {
+      'Student' => 'student',
+      'Senior' || 'PWD / Senior' || 'PWD / Senior Citizen' => 'senior',
+      'PWD' => 'pwd',
+      _ => null,
+    };
+    if (passengerKey == null) return null;
+
+    var minimum = 0.0;
+    var maximum = 0.0;
+    var transitLegCount = 0;
+    final legFareBases = <Map<String, Object?>>[];
+    for (final leg in legs) {
+      if (leg.transportMode == 'Walk') continue;
+      transitLegCount++;
+      final discountedRange = leg.fareQuote?.fareRange?.forPassenger(passenger);
+      if (discountedRange?.hasAmountRange == true) {
+        minimum += discountedRange!.minimum!;
+        maximum += discountedRange.maximum!;
+        legFareBases.add({'fare_basis': discountedRange.fareBasis});
+        continue;
+      }
+
+      final exactFare = leg.fareForPassenger(passenger);
+      if (exactFare == null || !exactFare.isFinite || exactFare < 0) {
+        return null;
+      }
+      minimum += exactFare;
+      maximum += exactFare;
+      legFareBases.add({
+        'exact_fare': exactFare,
+        'source': leg.fareQuote?.source,
+        'effective_date': leg.fareQuote?.effectiveDate,
+        'verification_status': leg.fareQuote?.verificationStatus,
+      });
+    }
+    if (transitLegCount == 0) return null;
+
+    return FareRange(
+      currency: regularRange.currency,
+      minimum: minimum,
+      maximum: maximum,
+      status: regularRange.status,
+      fareBasis: {
+        'passenger': passengerKey,
+        'discounts_included': true,
+        'legs': legFareBases,
+      },
+      distanceSource: regularRange.distanceSource,
+      distanceStatus: regularRange.distanceStatus,
+      availabilityReasons: regularRange.availabilityReasons,
+      assumptions: regularRange.assumptions,
+      fractionalDistanceMethod: regularRange.fractionalDistanceMethod,
+      note: regularRange.note,
+    );
+  }
+
   String get summary => legs.map((leg) => leg.transportMode).join(' • ');
+  bool get hasUnconfirmedLateNightService =>
+      legs.any((leg) => leg.serviceStatus == 'late_night_unconfirmed');
 
   DateTime get arrivalTime =>
       (departureTime ?? DateTime.now()).add(Duration(minutes: totalMinutes));
@@ -349,6 +428,7 @@ class RouteOption {
     String? title,
     List<Segment>? legs,
     List<LatLng>? geometry,
+    FareRange? fareRange,
     bool? isRecommended,
     Set<String>? tags,
     bool? durationAvailable,
@@ -369,7 +449,7 @@ class RouteOption {
     destinationPlace: destinationPlace,
     geometry: geometry ?? this.geometry,
     faresByPassengerType: faresByPassengerType,
-    fareRange: fareRange,
+    fareRange: fareRange ?? this.fareRange,
     departureTime: departureTime,
     waitingMinutes: waitingMinutes,
     headwayEstimateAvailable: headwayEstimateAvailable,

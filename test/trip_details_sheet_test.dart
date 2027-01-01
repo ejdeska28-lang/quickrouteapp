@@ -8,6 +8,7 @@ import 'package:quickroute/core/trip_state.dart';
 import 'package:quickroute/data/mock_places.dart';
 import 'package:quickroute/data/local_gtfs_planner.dart';
 import 'package:quickroute/data/place_repository.dart';
+import 'package:quickroute/data/transit_fare_rules.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:quickroute/screens/location_search_screen.dart';
 import 'package:quickroute/screens/map_screen.dart';
@@ -394,11 +395,13 @@ J1,jeepney
       await Future<void>.delayed(const Duration(milliseconds: 1));
 
       expect(geometryService.profiles, contains(OsrmProfile.walking));
-      expect(geometryService.profiles, isNot(contains(OsrmProfile.driving)));
+      expect(geometryService.profiles, contains(OsrmProfile.driving));
       expect(state.isRouteGeometryLoading, isFalse);
       expect(
         state.routeGeometryNotice,
-        contains('Transit geometry is unavailable'),
+        contains(
+          'road-transit lines follow the road network as approximations',
+        ),
       );
       expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
       expect(
@@ -409,6 +412,7 @@ J1,jeepney
         (leg) => leg.transportMode != 'Walk',
       );
       expect(selectedRide.geometryIsApproximate, isTrue);
+      expect(selectedRide.geometryIsRoutedApproximation, isTrue);
       expect(
         state.selectedRoute.legs
             .where((leg) => leg.transportMode == 'Walk')
@@ -417,9 +421,16 @@ J1,jeepney
             ),
         isTrue,
       );
+      final originalRide = roadRoute.legs.singleWhere(
+        (leg) => leg.transportMode != 'Walk',
+      );
+      expect(selectedRide.path.first, originalRide.path.first);
+      expect(selectedRide.path.last, originalRide.path.last);
       expect(
         selectedRide.path,
-        roadRoute.legs.singleWhere((leg) => leg.transportMode != 'Walk').path,
+        containsAll(
+          originalRide.intermediateStops.map((stop) => stop.location),
+        ),
       );
     },
   );
@@ -1042,7 +1053,54 @@ J1,jeepney
       (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
       orElse: () => state.routes.first,
     );
-    await state.toggleSavedRoute(route);
+    final fareRange = const FareRange(
+      currency: 'PHP',
+      minimum: 30,
+      maximum: 38.5,
+      status: 'provisional',
+      fareBasis: {
+        'passenger': 'regular',
+        'discounted_ranges': {
+          'student': {'minimum': 24, 'maximum': 30},
+          'senior': {'minimum': 24, 'maximum': 30},
+          'pwd': {'minimum': 24, 'maximum': 30},
+        },
+      },
+      distanceSource: 'osrm_driving_approximation',
+      distanceStatus: 'available',
+      availabilityReasons: [],
+      assumptions: [],
+      fractionalDistanceMethod: 'adjacent_whole_kilometre_scenarios',
+      note: 'Provisional estimated range.',
+    );
+    final fareQuote = FareQuote(
+      regular: null,
+      student: null,
+      senior: null,
+      pwd: null,
+      source: 'Test fare source',
+      effectiveDate: null,
+      note: 'Provisional estimated range.',
+      fareRange: fareRange,
+    );
+    final routeWithFareRange = route.copyWith(
+      legs: [
+        for (final leg in route.legs)
+          if (leg.transportMode == 'Walk')
+            leg
+          else
+            leg.copyWith(fareQuote: fareQuote),
+      ],
+      fareRange: fareRange,
+    );
+    expect(
+      routeWithFareRange.legs
+          .where((leg) => leg.transportMode != 'Walk')
+          .length,
+      1,
+    );
+    await state.setPassengerType('Student');
+    await state.toggleSavedRoute(routeWithFareRange);
 
     await tester.pumpWidget(
       QuickRouteScope(
@@ -1057,6 +1115,11 @@ J1,jeepney
     expect(find.byTooltip('Remove saved trip'), findsOneWidget);
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('Plan again'), findsOneWidget);
+    expect(
+      find.textContaining('Estimated · Provisional · Student'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('₱24.00–₱30.00'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Remove saved trip'));
     await tester.pumpAndSettle();

@@ -222,7 +222,9 @@ The active Flutter planner bundles and parses the Manila GTFS stops, routes,
 trips, stop times, frequency data, route-mode mapping, and fare configuration.
 It builds direct and up-to-one-transfer itineraries from the ordered GTFS stop
 sequences. Transit ride geometry follows those stops; OSRM is used only for
-walking access/egress geometry.
+walking access/egress geometry and as a road-routed approximation through the
+ordered stops when a bus or jeepney has no usable historical GTFS shape. The
+approximation is visually distinguished and is not an operator-verified path.
 
 The planner filters trips by the selected date's GTFS service calendar and
 frequency window. It estimates in-vehicle time from stop-time intervals and
@@ -239,6 +241,10 @@ feed preparation and do not mean those services are currently operating.
 Routes, schedules, durations, headways, and fares are estimates and may be
 outdated. Transfer walking and connection slack are not included. Up to 10
 matches are shown, and route rankings compare those results only.
+For bus and jeepney trips between 23:00 and 05:00, the planner may show a
+historical ride-duration estimate outside the feed's service window. It marks
+service as unconfirmed, leaves waiting time unknown, and warns that arrival
+excludes any unknown wait.
 
 Fare estimates are loaded from `data/reference/fare_config.json`: road fares
 use mode-specific base/per-kilometre and discount rules, and rail fares use

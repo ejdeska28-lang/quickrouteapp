@@ -314,7 +314,10 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
       if (route.id == _tripState.selectedRoute.id ||
           route.geometry == null ||
           route.geometry!.length < 2 ||
-          route.legs.any((leg) => leg.geometryIsApproximate)) {
+          route.legs.any(
+            (leg) =>
+                leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation,
+          )) {
         continue;
       }
       polylines.add(
@@ -329,7 +332,9 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     for (var index = 0; index < _routeLegs.length; index++) {
       final leg = _routeLegs[index];
       final points = leg.geometry;
-      if (points == null || points.length < 2 || leg.geometryIsApproximate) {
+      if (points == null ||
+          points.length < 2 ||
+          (leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation)) {
         continue;
       }
       final isSelected = selectedLegIndex == null || selectedLegIndex == index;
@@ -379,7 +384,12 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     var nearestDistance = 70.0;
     for (final route in _tripState.routes) {
       if (route.id == _tripState.selectedRoute.id) continue;
-      if (route.legs.any((leg) => leg.geometryIsApproximate)) continue;
+      if (route.legs.any(
+        (leg) =>
+            leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation,
+      )) {
+        continue;
+      }
       final geometry = route.geometry;
       if (geometry == null || geometry.length < 2) continue;
       for (var index = 0; index < geometry.length - 1; index++) {
@@ -433,7 +443,8 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     return [
       for (var index = 0; index < _routeLegs.length; index++)
         if (_routeLegs[index].transportMode != 'Walk' &&
-            !_routeLegs[index].geometryIsApproximate &&
+            (!_routeLegs[index].geometryIsApproximate ||
+                _routeLegs[index].geometryIsRoutedApproximation) &&
             _routeLegs[index].geometry != null &&
             _routeLegs[index].geometry!.length > 1) ...[
           mapLine(
@@ -1195,6 +1206,19 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final state = QuickRouteScope.of(context);
+    final layoutWidth = widget.contentWidth ?? MediaQuery.sizeOf(context).width;
+    final tripDetailsCoverControls =
+        !widget.pinMode &&
+        state.hasActiveTrip &&
+        _showTripDetails &&
+        layoutWidth < 1200;
+    final controlsRight =
+        !widget.pinMode &&
+            state.hasActiveTrip &&
+            _showTripDetails &&
+            layoutWidth >= 1200
+        ? widget.rightPanelWidth + 16
+        : 16.0;
 
     return Scaffold(
       appBar: widget.showHomeContent
@@ -1503,10 +1527,10 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
               },
             ),
           ],
-          if (widget.showMapControls) ...[
+          if (widget.showMapControls && !tripDetailsCoverControls) ...[
             Positioned(
               top: 76,
-              right: 16,
+              right: controlsRight,
               child: Material(
                 color: colorScheme.surface,
                 borderRadius: BorderRadius.circular(AppConfig.radiusMedium),

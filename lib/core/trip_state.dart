@@ -654,8 +654,11 @@ class QuickRouteState extends ChangeNotifier {
         ? null
         : _serializeFareQuote(segment.fareQuote!),
     'geometryIsApproximate': segment.geometryIsApproximate,
+    'geometryIsRoutedApproximation': segment.geometryIsRoutedApproximation,
     'waitMinutes': segment.waitMinutes,
     'routeName': segment.routeName,
+    'routeCode': segment.routeCode,
+    'serviceStatus': segment.serviceStatus,
     'startName': segment.startName,
     'endName': segment.endName,
     'distanceMeters': segment.distanceMeters,
@@ -706,12 +709,20 @@ class QuickRouteState extends ChangeNotifier {
       intermediateStops: intermediateStops,
       fareQuote: fareQuote,
       geometryIsApproximate: decoded['geometryIsApproximate'] == true,
+      geometryIsRoutedApproximation:
+          decoded['geometryIsRoutedApproximation'] == true,
       waitMinutes: decoded['waitMinutes'] is int
           ? decoded['waitMinutes'] as int
           : null,
       routeName: decoded['routeName'] is String
           ? decoded['routeName'] as String
           : direction,
+      routeCode: decoded['routeCode'] is String
+          ? decoded['routeCode'] as String
+          : null,
+      serviceStatus: decoded['serviceStatus'] is String
+          ? decoded['serviceStatus'] as String
+          : null,
       startName: decoded['startName'] is String
           ? decoded['startName'] as String
           : origin,
@@ -1616,8 +1627,16 @@ class QuickRouteState extends ChangeNotifier {
           geometryIsApproximate:
               ride.geometryIsApproximate || ride.geometry == null,
           routeName: ride.route.id,
+          routeCode: ride.route.shortName,
           startName: ride.boardingStop.name,
           endName: ride.alightingStop.name,
+          intermediateStops: [
+            for (final stop in ride.stops)
+              if (stop.id != ride.boardingStop.id &&
+                  stop.id != ride.alightingStop.id)
+                _placeFromTransitStop(stop),
+          ],
+          serviceStatus: ride.serviceStatus,
           durationAvailable: ride.estimatedMinutes != null,
         ),
     ]);
@@ -1811,18 +1830,33 @@ class QuickRouteState extends ChangeNotifier {
     String? failureMessage;
     final legs = <TransportLeg>[];
     for (final leg in route.legs) {
-      final profile = switch (leg.transportMode) {
-        'Walk' => OsrmProfile.walking,
-        _ => null,
-      };
+      final isWalking = leg.transportMode == 'Walk';
+      final isRoadTransit =
+          leg.transportMode == 'Jeepney' ||
+          leg.transportMode == 'Bus' ||
+          leg.transportMode == 'City bus (PUB)' ||
+          leg.transportMode == 'E-jeep' ||
+          leg.transportMode == 'Traditional jeepney';
+      final shouldRouteTransit =
+          isRoadTransit &&
+          leg.geometryIsApproximate &&
+          !leg.geometryIsRoutedApproximation;
+      final profile = isWalking
+          ? OsrmProfile.walking
+          : shouldRouteTransit
+          ? OsrmProfile.driving
+          : null;
       final path = leg.path;
       if (profile == null || path.length < 2) {
         legs.add(leg);
         continue;
       }
       try {
-        final result = await _routeGeometryService.route(
+        final result = await _routeGeometryService.routeThrough(
           origin: path.first,
+          waypoints: shouldRouteTransit
+              ? leg.intermediateStops.map((stop) => stop.location).toList()
+              : const [],
           destination: path.last,
           profile: profile,
         );
@@ -1840,7 +1874,13 @@ class QuickRouteState extends ChangeNotifier {
             ),
           );
         } else {
-          legs.add(leg.copyWith(geometry: result.geometry));
+          legs.add(
+            leg.copyWith(
+              geometry: result.geometry,
+              geometryIsApproximate: true,
+              geometryIsRoutedApproximation: true,
+            ),
+          );
         }
       } on OsrmRoutingException catch (error) {
         hasFailure = true;
@@ -1867,14 +1907,19 @@ class QuickRouteState extends ChangeNotifier {
     _isRouteGeometryLoading = false;
     final geometryNotices = <String>[
       if (hasFailure)
-        'Some walking lines are approximate because OSRM is unavailable'
+        'Some walking or road-transit lines are approximate because OSRM is unavailable'
             '${failureMessage == null ? '.' : ': $failureMessage'}',
       if (legs.any(
         (leg) =>
             leg.transportMode != 'Walk' &&
-            (leg.geometryIsApproximate || leg.path.length < 2),
+            ((leg.geometryIsApproximate &&
+                    !leg.geometryIsRoutedApproximation) ||
+                leg.path.length < 2),
       ))
         'Transit geometry is unavailable for some segments; only stop markers are shown.',
+      if (legs.any((leg) => leg.geometryIsRoutedApproximation))
+        'Some road-transit lines follow the road network as approximations, '
+            'not verified operator paths.',
     ];
     _routeGeometryNotice = geometryNotices.isEmpty
         ? null

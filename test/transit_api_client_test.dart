@@ -7,6 +7,31 @@ import 'package:latlong2/latlong.dart';
 import 'package:quickroute/services/transit_api_client.dart';
 
 void main() {
+  test('parses ordered stops and unconfirmed late-night service status', () {
+    final ride = TransitRide.fromJson({
+      'route_id': 'J1',
+      'route_name': 'J1',
+      'route_long_name': 'Taft - Baclaran',
+      'mode': 'jeepney',
+      'boarding_stop': _stop('A', 'Taft Avenue, Manila'),
+      'alighting_stop': _stop('C', 'Baclaran'),
+      'stops': [
+        _stop('A', 'Taft Avenue, Manila'),
+        _stop('B', 'Quirino'),
+        _stop('C', 'Baclaran'),
+      ],
+      'stop_count': 2,
+      'service_status': 'late_night_unconfirmed',
+      'estimated_minutes': 12,
+      'wait_minutes': null,
+    });
+
+    expect(ride.route.shortName, 'J1');
+    expect(ride.stops.map((stop) => stop.id), ['A', 'B', 'C']);
+    expect(ride.serviceStatus, 'late_night_unconfirmed');
+    expect(ride.waitMinutes, isNull);
+  });
+
   test('posts coordinates and parses the backend plan response', () async {
     var postedBody = <String, Object>{};
     final client = TransitPlanner(
@@ -116,53 +141,55 @@ void main() {
     );
   });
 
-  test('parses unavailable ranges and tolerates legacy routes without them', () {
-    final unavailable = TransitApiRoute.fromJson({
-      'id': 'gtfs-unavailable',
-      'title': 'Bus',
-      'transfers': 0,
-      'estimated_minutes': 10,
-      'walking_distance_meters': 0,
-      'total_fare': null,
-      'fares_by_passenger': {'regular': null},
-      'fare_range': {
-        'currency': 'PHP',
-        'minimum': null,
-        'maximum': null,
-        'status': 'unavailable',
-        'availability_reasons': ['distance_unavailable_or_invalid'],
-        'fare_basis': {'passenger': 'regular'},
-        'distance_source': 'unavailable',
-        'distance_status': 'missing_configuration',
-        'note': 'Configure OSRM for an estimated distance.',
-      },
-      'legs': [],
-    });
-    final legacy = TransitApiRoute.fromJson({
-      'id': 'gtfs-legacy',
-      'title': 'Bus',
-      'transfers': 0,
-      'estimated_minutes': 10,
-      'walking_distance_meters': 0,
-      'total_fare': 12,
-      'fares_by_passenger': {'regular': 12},
-      'legs': [],
-    });
+  test(
+    'parses unavailable ranges and tolerates legacy routes without them',
+    () {
+      final unavailable = TransitApiRoute.fromJson({
+        'id': 'gtfs-unavailable',
+        'title': 'Bus',
+        'transfers': 0,
+        'estimated_minutes': 10,
+        'walking_distance_meters': 0,
+        'total_fare': null,
+        'fares_by_passenger': {'regular': null},
+        'fare_range': {
+          'currency': 'PHP',
+          'minimum': null,
+          'maximum': null,
+          'status': 'unavailable',
+          'availability_reasons': ['distance_unavailable_or_invalid'],
+          'fare_basis': {'passenger': 'regular'},
+          'distance_source': 'unavailable',
+          'distance_status': 'missing_configuration',
+          'note': 'Configure OSRM for an estimated distance.',
+        },
+        'legs': [],
+      });
+      final legacy = TransitApiRoute.fromJson({
+        'id': 'gtfs-legacy',
+        'title': 'Bus',
+        'transfers': 0,
+        'estimated_minutes': 10,
+        'walking_distance_meters': 0,
+        'total_fare': 12,
+        'fares_by_passenger': {'regular': 12},
+        'legs': [],
+      });
 
-    expect(unavailable.fareRange?.status, 'unavailable');
-    expect(unavailable.fareRange?.minimum, isNull);
-    expect(
-      unavailable.fareRange?.availabilityReasons,
-      ['distance_unavailable_or_invalid'],
-    );
-    expect(unavailable.fareRange?.distanceStatus, 'missing_configuration');
-    expect(
-      unavailable.fareRange?.note,
-      'Configure OSRM for an estimated distance.',
-    );
-    expect(legacy.fareRange, isNull);
-    expect(legacy.totalFare, 12);
-  });
+      expect(unavailable.fareRange?.status, 'unavailable');
+      expect(unavailable.fareRange?.minimum, isNull);
+      expect(unavailable.fareRange?.availabilityReasons, [
+        'distance_unavailable_or_invalid',
+      ]);
+      expect(unavailable.fareRange?.distanceStatus, 'missing_configuration');
+      expect(
+        unavailable.fareRange?.note,
+        'Configure OSRM for an estimated distance.',
+      );
+      expect(legacy.fareRange, isNull);
+      expect(legacy.totalFare, 12);
+    },
+  );
 
   test('rejects invalid route coordinates before making a request', () async {
     var requestCount = 0;

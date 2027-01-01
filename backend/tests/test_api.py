@@ -1435,6 +1435,33 @@ T1,07:00:00,08:00:00,600,0
             },
         ) as response:
             off_schedule_payload = json.loads(response.read())
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-02T00:30:00+08:00",
+            },
+        ) as response:
+            late_night_payload = json.loads(response.read())
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-02T23:00:00+08:00",
+            },
+        ) as response:
+            late_boundary_payload = json.loads(response.read())
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.5800, "longitude": 120.9800},
+                "destination": {"latitude": 14.6000, "longitude": 121.0000},
+                "departure_time": "2026-02-02T05:00:00+08:00",
+            },
+        ) as response:
+            morning_boundary_payload = json.loads(response.read())
 
     route = weekday_payload["routes"][0]
     assert route["estimated_minutes"] == 25
@@ -1442,6 +1469,15 @@ T1,07:00:00,08:00:00,600,0
     assert route["legs"][0]["wait_minutes"] == 5
     assert sunday_payload["routes"] == []
     assert off_schedule_payload["routes"] == []
+    late_night_ride = late_night_payload["routes"][0]["legs"][0]
+    assert late_night_ride["estimated_minutes"] == 20
+    assert late_night_ride["wait_minutes"] is None
+    assert late_night_ride["service_status"] == "late_night_unconfirmed"
+    assert late_night_payload["routes"][0]["estimated_minutes"] == 20
+    assert late_boundary_payload["routes"][0]["legs"][0]["service_status"] == (
+        "late_night_unconfirmed"
+    )
+    assert morning_boundary_payload["routes"] == []
 
 
 def test_frequency_window_is_shifted_for_downstream_boarding() -> None:

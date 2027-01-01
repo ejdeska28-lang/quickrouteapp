@@ -10,6 +10,7 @@ import 'package:quickroute/data/local_gtfs_planner.dart';
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/features/trip/trip_details_sheet.dart';
 import 'package:quickroute/screens/prototype_screens.dart';
+import 'package:quickroute/services/osrm_routing_service.dart';
 import 'package:quickroute/services/transit_api_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -170,6 +171,9 @@ void main() {
       ..setDestinationPlace(_place('destination', 14.57, 120.98));
     await _waitForApi(state);
     await tester.pump();
+    await state.setPassengerType('Student');
+    await _waitForApi(state);
+    await tester.pump();
 
     final route = state.routes.firstWhere(
       (candidate) => candidate.legs.any((leg) => leg.transportMode != 'Walk'),
@@ -178,13 +182,15 @@ void main() {
     expect(route.fareRange?.status, 'provisional');
     expect(route.fareRange?.minimum, 15);
     expect(route.fareRange?.maximum, 18);
+    expect(route.fareRangeForPassenger('Student')?.minimum, 12);
+    expect(route.fareRangeForPassenger('Student')?.maximum, 14.4);
     state.selectRoute(route);
     await tester.pump();
     expect(
-      find.textContaining('Estimated · Provisional · Regular'),
-      findsOneWidget,
+      find.textContaining('Estimated · Provisional · Student'),
+      findsNWidgets(2),
     );
-    expect(find.textContaining('₱15.00–₱18.00'), findsOneWidget);
+    expect(find.textContaining('₱12.00–₱14.40'), findsNWidgets(2));
 
     expect(find.text('Fare basis'), findsOneWidget);
     await tester.tap(find.text('Fare basis'));
@@ -438,6 +444,105 @@ void main() {
     },
   );
 
+  test(
+    'routes missing road-transit geometry through ordered feed stops',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final geometry = FakeRouteGeometryService();
+      final plan = _timedPlan();
+      final route =
+          (plan['routes'] as List<Object?>).single as Map<String, Object?>;
+      final ride =
+          (route['legs'] as List<Object?>).single as Map<String, Object?>;
+      ride['stops'] = [
+        _stop('A', 'North Terminal', 14.56, 120.981),
+        _stop('M', 'Central Market', 14.57, 120.985),
+        _stop('X', 'Central Station', 14.58, 120.99),
+      ];
+      final state = QuickRouteState(
+        routeGeometryService: geometry,
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async => http.Response(jsonEncode(plan), 200),
+        ),
+        clock: () => DateTime(2026, 6, 1, 8),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+
+      state
+        ..setOriginPlace(_place('origin', 14.56, 120.98))
+        ..setDestinationPlace(_place('destination', 14.60, 121.0));
+      await _waitForApi(state);
+      await _waitForRouteGeometry(state);
+
+      final transitLeg = state.selectedRoute.legs.singleWhere(
+        (leg) => leg.transportMode == 'Jeepney',
+      );
+      expect(geometry.profiles, [
+        OsrmProfile.walking,
+        OsrmProfile.driving,
+        OsrmProfile.walking,
+      ]);
+      expect(geometry.waypointLists[1], [const LatLng(14.57, 120.985)]);
+      expect(transitLeg.geometryIsRoutedApproximation, isTrue);
+      expect(transitLeg.geometryIsApproximate, isTrue);
+      expect(transitLeg.path, contains(const LatLng(14.57, 120.985)));
+    },
+  );
+
+  test(
+    'late-night road rides preserve unknown wait and calculated arrival',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+
+      final plan = _timedPlan();
+      final route = Map<String, Object?>.from(
+        (plan['routes'] as List).single as Map,
+      );
+      route['estimated_minutes'] = 14;
+      final rides = (route['legs'] as List)
+          .map((ride) => Map<String, Object?>.from(ride as Map))
+          .toList();
+      final ride = Map<String, Object?>.from(rides.single as Map);
+      ride
+        ..['wait_minutes'] = null
+        ..['service_status'] = 'late_night_unconfirmed';
+      rides[0] = ride;
+      route['legs'] = rides;
+      plan['routes'] = [route];
+      final state = QuickRouteState(
+        routeGeometryService: FakeRouteGeometryService(durationSeconds: 120),
+        gtfsLoader: () async {
+          throw const TransitDataException('Fixture feed unavailable.');
+        },
+        transitPlanner: _apiClient(
+          (_) async => http.Response(jsonEncode(plan), 200),
+        ),
+        clock: () => DateTime(2026, 6, 1, 23, 55),
+      );
+      addTearDown(state.dispose);
+      await state.transitDataReady;
+      state
+        ..setOriginPlace(_place('origin', 14.56, 120.98))
+        ..setDestinationPlace(_place('destination', 14.60, 121.0));
+      await _waitForApi(state);
+      await _waitForRouteGeometry(state);
+
+      expect(state.selectedRoute.hasUnconfirmedLateNightService, isTrue);
+      expect(
+        state.selectedRoute.legs
+            .singleWhere((leg) => leg.transportMode != 'Walk')
+            .waitMinutes,
+        isNull,
+      );
+      expect(state.selectedRoute.totalMinutes, 14);
+      expect(state.selectedRoute.arrivalTime, DateTime(2026, 6, 2, 0, 9));
+    },
+  );
+
   test('failed OSRM keeps backend walking estimates in route totals', () async {
     SharedPreferences.setMockInitialValues({});
     final state = QuickRouteState(
@@ -607,6 +712,11 @@ Map<String, Object?> _provisionalFarePlan() {
     'fare_basis': {
       'passenger': 'regular',
       'discounts_included': false,
+      'discounted_ranges': {
+        'student': {'minimum': 12.0, 'maximum': 14.4},
+        'senior': {'minimum': 12.0, 'maximum': 14.4},
+        'pwd': {'minimum': 12.0, 'maximum': 14.4},
+      },
       'scenario_schedules': [
         {
           'id': 'ordinary_pub',

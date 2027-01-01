@@ -24,6 +24,13 @@ abstract interface class RouteGeometryService {
     required LatLng destination,
     required OsrmProfile profile,
   });
+
+  Future<OsrmRouteResult> routeThrough({
+    required LatLng origin,
+    required List<LatLng> waypoints,
+    required LatLng destination,
+    required OsrmProfile profile,
+  });
 }
 
 class OsrmRoutingService implements RouteGeometryService {
@@ -78,10 +85,32 @@ class OsrmRoutingService implements RouteGeometryService {
     required LatLng origin,
     required LatLng destination,
     required OsrmProfile profile,
+  }) => routeThrough(
+    origin: origin,
+    waypoints: const [],
+    destination: destination,
+    profile: profile,
+  );
+
+  @override
+  Future<OsrmRouteResult> routeThrough({
+    required LatLng origin,
+    required List<LatLng> waypoints,
+    required LatLng destination,
+    required OsrmProfile profile,
   }) async {
     _validateCoordinate(origin);
+    for (final waypoint in waypoints) {
+      _validateCoordinate(waypoint);
+    }
     _validateCoordinate(destination);
-    if (origin == destination) {
+    final routePoints = <LatLng>[];
+    for (final point in [origin, ...waypoints, destination]) {
+      if (routePoints.isEmpty || routePoints.last != point) {
+        routePoints.add(point);
+      }
+    }
+    if (routePoints.length < 2) {
       throw const OsrmRoutingException(
         'OSRM requires two distinct route coordinates.',
       );
@@ -89,10 +118,9 @@ class OsrmRoutingService implements RouteGeometryService {
 
     final key = [
       profile.name,
-      origin.latitude.toStringAsFixed(6),
-      origin.longitude.toStringAsFixed(6),
-      destination.latitude.toStringAsFixed(6),
-      destination.longitude.toStringAsFixed(6),
+      for (final point in routePoints)
+        '${point.latitude.toStringAsFixed(6)},'
+            '${point.longitude.toStringAsFixed(6)}',
     ].join('|');
     final cached = _cache[key];
     if (cached != null) return cached;
@@ -100,9 +128,13 @@ class OsrmRoutingService implements RouteGeometryService {
     final baseUri = profile == OsrmProfile.walking
         ? _walkingBaseUri
         : _drivingBaseUri;
-    final coordinates =
-        '${_formatCoordinate(origin.longitude)},${_formatCoordinate(origin.latitude)};'
-        '${_formatCoordinate(destination.longitude)},${_formatCoordinate(destination.latitude)}';
+    final coordinates = routePoints
+        .map(
+          (point) =>
+              '${_formatCoordinate(point.longitude)},'
+              '${_formatCoordinate(point.latitude)}',
+        )
+        .join(';');
     final uri =
         Uri.parse(
           '${baseUri.toString().replaceFirst(RegExp(r'/+$'), '')}/$coordinates',

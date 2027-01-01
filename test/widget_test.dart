@@ -239,59 +239,6 @@ void main() {
     expect(state.destinationPlace?.id, 'eac');
   });
 
-  testWidgets('approximate transit geometry is disclosed and not drawn', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    final state = QuickRouteState(
-      routeGeometryService: FakeRouteGeometryService(),
-      gtfsLoader: loadFixtureGtfsPlanner,
-      clock: () => DateTime(2026, 6, 1, 6),
-    );
-    addTearDown(state.dispose);
-    await state.transitDataReady;
-    state
-      ..setOriginPlace(
-        Place(
-          id: 'origin',
-          name: 'Origin',
-          area: 'Manila',
-          type: PlaceType.stop,
-          location: const LatLng(14.56, 120.98),
-        ),
-      )
-      ..setDestinationPlace(
-        Place(
-          id: 'destination',
-          name: 'Destination',
-          area: 'Manila',
-          type: PlaceType.stop,
-          location: const LatLng(14.57, 120.98),
-        ),
-      );
-    await tester.pumpWidget(
-      QuickRouteScope(
-        notifier: state,
-        child: const MaterialApp(
-          home: QuickRouteMapScreen(showNavigationChrome: false),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(state.selectedRoute.legs.single.geometryIsApproximate, isTrue);
-    expect(
-      state.routeGeometryNotice,
-      contains('Transit geometry is unavailable'),
-    );
-    expect(
-      tester
-          .widgetList<PolylineLayer>(find.byType(PolylineLayer))
-          .expand((layer) => layer.polylines),
-      isEmpty,
-    );
-  });
-
   testWidgets('route pins expose change and remove actions', (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(1200, 900);
