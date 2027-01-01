@@ -760,17 +760,7 @@ class FareCalculator:
             if not isinstance(rule, dict) or rule.get("verified") is not True:
                 return None
             return self._station_quote(rule, ride)
-        if ride.route.fare_class not in ROUTING_FARE_CLASSES_BY_MODE.get(
-            ride.route.mode, frozenset()
-        ):
-            return None
-        distance_km = sum(
-            haversine_meters(
-                a.latitude, a.longitude, b.latitude, b.longitude
-            )
-            for a, b in zip(ride.stops, ride.stops[1:])
-        ) / 1000
-        return self.quote_distance(ride.route.fare_class, distance_km)
+        return None
 
     def quote_distance(
         self, fare_class: str | None, distance_km: object

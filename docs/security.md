@@ -1,7 +1,8 @@
 # QuickRoute Security Configuration
 
-Phase 4.5 hardens the existing local FastAPI service and Flutter client. This
-is a prototype configuration, not a production security certification.
+This document describes security-relevant behavior of the current Python
+standard-library HTTP API and Flutter client. This is a prototype configuration,
+not a production security certification.
 
 ## Backend environment and CORS
 
@@ -18,10 +19,10 @@ query, fragment, wildcard, or trailing slash. Production origins must use
 HTTPS, except for the exact `http://localhost:7357` origin for local testing.
 Only enable that exception while testing from the local Flutter web app; it
 does not authenticate API requests or make the unauthenticated API private.
-The API permits only the methods and header it currently needs (`GET`,
-`POST`, and `content-type`), and does not enable credentials. Production also
-disables the interactive API documentation endpoints. CORS controls browser
-access; it is not authentication and does not restrict native Flutter clients.
+The API advertises `GET`, `POST`, and `OPTIONS` and allows the `content-type`
+header for approved origins; it does not enable credentials. CORS controls
+browser access; it is not authentication and does not restrict native Flutter
+clients.
 
 The Flutter app does not load or bundle `.env`. Set backend variables directly
 in the shell, then start the server from the `backend` directory:
@@ -56,73 +57,65 @@ environment variable `QUICKROUTE_CORS_ORIGINS` to exactly
 Do not use a changing localhost port; other HTTP origins remain rejected in
 production.
 
-For temporary physical-device development, bind Uvicorn to `0.0.0.0` only on a
-trusted network and configure the computer's LAN URL in the debug Flutter
-build. Restore the loopback bind when that test is finished.
+The standard-library server binds to `0.0.0.0`. For temporary physical-device
+development, use the computer's LAN address only on a trusted network and
+configure that address in the debug Flutter build. Do not expose the
+development server to an untrusted network.
 
 ## Client, API, and location safeguards
 
 - Flutter release/profile builds reject a non-HTTPS API base URL; HTTP is
   accepted only in debug builds for local development. Normal TLS certificate
   verification remains enabled.
-- API requests retain a 15-second timeout. Network and HTTP failures are
-  translated to user-facing messages rather than displaying server response
-  details. Unexpected backend exceptions use FastAPI's generic 500 response.
-- Backend request models reject extra fields and bound stop IDs, route result
-  counts, search text, pagination limits, and offsets. The backend verifies
-  stop IDs against the loaded feed, and request bodies are capped at 16 KiB.
-  The Flutter client applies matching input bounds and validates finite
-  geographic coordinates and latitude/longitude ranges before using API data.
+- API requests use a 60-second timeout by default. Network and HTTP failures
+  are translated to user-facing messages rather than displaying server
+  response details. The standard-library server does not define a stable JSON
+  error contract for unexpected exceptions.
+- `POST /plan` validates finite, in-range coordinates, limits `max_results` to
+  1–10, and caps request bodies at 16 KiB. Unrecognized JSON fields are not
+  explicitly rejected. The Flutter client validates coordinate ranges and
+  parses nullable fare and duration fields.
 - Location is requested only after the user taps the map control. Android
   requests foreground coarse/fine location only; iOS declares when-in-use
   access. QuickRoute does not persist location or send GPS coordinates to the
   transit API, and rejects invalid location-provider coordinates.
-- No private credential, API key, or `.env` file was found in the inspected
-  application/backend source and configuration paths. `.env` and `.env.*` are
-  ignored while `.env.example` remains shareable. Flutter `--dart-define`
-  values are public configuration and must never contain private credentials.
+- Flutter `--dart-define` values are public configuration and must never
+  contain private credentials.
 
 ## Remaining limitations
 
 - The service has no authentication, authorization, rate limiting, or
-  production deployment controls. It is read-only and currently intended for
-  local prototype use; do not make it publicly accessible without a separate
-  deployment review and appropriate abuse protections.
+  production abuse protections. The Render deployment configuration does not
+  make the read-only API private; review abuse controls before relying on it
+  for sustained public use.
 - CORS does not protect the native app or authenticate callers.
-- Production CORS origins, hosting, TLS termination, monitoring, and
-  operational secret management remain to be configured once a deployment is
-  approved.
+- The production CORS origin must be set to the actual Flutter Web origin in
+  Render. Verify the deployed service revision and TLS behavior before release.
 - GPS permissions and device-to-backend connectivity have not been verified
   on a physical device or emulator in this environment.
-- The workspace has no Git repository, so whether any environment file is
-  Git-tracked cannot be verified.
 
-## Phase 4.5 security tests
+## Validation
 
-Backend tests cover approved/unapproved origins, preflight behavior, disabled
-credentials, empty/unset production origins, HTTPS-only production origins,
-wildcard rejection, bounded inputs and request bodies, and generic
-unexpected-error responses.
-Flutter tests cover input bounds, invalid coordinates, safe HTTP/network
-messages, and planner behavior. Run them with:
+The backend tests cover CORS behavior, input bounds, request body limits,
+route planning, and fare behavior. Flutter tests cover API parsing, error
+mapping, timeouts, and planner integration. Run the relevant checks with:
 
 ```powershell
 Push-Location backend
-$env:PYTHONPATH = "."
 .\.venv\Scripts\python.exe -m pytest tests
 Pop-Location
+flutter test test/transit_api_client_test.dart test/trip_state_api_integration_test.dart
 flutter analyze
-flutter test
 ```
 
-Phase 4.5 validation completed: backend `pytest` passed (11 tests, with one
-upstream Starlette/httpx deprecation warning), `flutter analyze` reported no
-issues, and `flutter test` passed (12 tests). These are local automated checks;
-no physical-device or production deployment test was performed.
+On 2027-01-01, the backend suite passed (61 tests), the targeted Flutter API
+and integration suites passed, and `flutter analyze` reported no issues. These
+are local automated checks; no physical-device or production deployment test
+was performed.
 
 Passing these checks does not constitute a penetration test or production
 security certification. Authentication, public-service rate limiting,
-deployment hardening, and live device testing remain future work. The Phase 5
-database uses a server-only `DATABASE_URL`; remote PostgreSQL connections
-require TLS. Supabase connectivity still requires a project URL configured
-locally and has not been tested in this environment.
+deployment hardening, and live device testing remain future work. The inactive
+database module expects a server-only `DATABASE_URL`; remote PostgreSQL
+connections require TLS. The database API module is not mounted by the running
+standard-library server, and live Supabase connectivity has not been verified.

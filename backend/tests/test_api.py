@@ -335,6 +335,156 @@ def test_leg_quotes_sum_known_fares_and_preserve_unknowns(
     )
 
 
+def test_direct_road_route_is_preserved_with_unavailable_fare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        FareCalculator(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.590, "longitude": 120.990},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    road_route = next(
+        route
+        for route in routes
+        if route["transfers"] == 0
+        and any(leg["route_id"] == "R1" for leg in route["legs"])
+    )
+    assert road_route["total_fare"] is None
+    assert road_route["fares_by_passenger"] == {
+        "regular": None,
+        "student": None,
+        "senior": None,
+        "pwd": None,
+    }
+    assert road_route["legs"][0]["fare_quote"]["fares_by_passenger"] == {
+        "regular": None,
+        "student": None,
+        "senior": None,
+        "pwd": None,
+    }
+
+
+def test_road_transfer_route_has_unavailable_leg_and_total_fares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_server(
+        make_test_data(),
+        monkeypatch,
+        FareCalculator(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    road_transfer = next(
+        route
+        for route in routes
+        if route["transfers"] == 1
+        and all(leg["mode"] in ("jeepney", "bus") for leg in route["legs"])
+    )
+    assert road_transfer["total_fare"] is None
+    assert road_transfer["fares_by_passenger"] == {
+        "regular": None,
+        "student": None,
+        "senior": None,
+        "pwd": None,
+    }
+    assert all(
+        leg["fare_quote"]["fares_by_passenger"]
+        == {
+            "regular": None,
+            "student": None,
+            "senior": None,
+            "pwd": None,
+        }
+        for leg in road_transfer["legs"]
+    )
+
+
+def test_mixed_rail_road_route_keeps_leg_fare_but_not_partial_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+X,Transfer,14.59,120.99
+B,Destination,14.60,121.00
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,1,Rail route
+R2,2,Road route
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+R2,T2
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,X,07:10:00,07:10:00
+T2,1,X,07:00:00,07:00:00
+T2,2,B,07:10:00,07:10:00
+""",
+        route_modes_csv="""route_id,mode
+R1,lrt1
+R2,jeepney
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+""",
+    )
+    with running_server(
+        data,
+        monkeypatch,
+        KnownFixtureFareCalculator(),
+    ) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.580, "longitude": 120.980},
+                "destination": {"latitude": 14.600, "longitude": 121.000},
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    mixed_route = next(
+        route
+        for route in routes
+        if route["transfers"] == 1
+        and {leg["mode"] for leg in route["legs"]} == {"lrt1", "jeepney"}
+    )
+    rail_leg = next(leg for leg in mixed_route["legs"] if leg["mode"] == "lrt1")
+    road_leg = next(leg for leg in mixed_route["legs"] if leg["mode"] == "jeepney")
+    assert rail_leg["fare_quote"]["fares_by_passenger"]["regular"] == 20.0
+    assert road_leg["fare_quote"]["fares_by_passenger"] == {
+        "regular": None,
+        "student": None,
+        "senior": None,
+        "pwd": None,
+    }
+    assert mixed_route["total_fare"] is None
+    assert mixed_route["fares_by_passenger"] == {
+        "regular": None,
+        "student": None,
+        "senior": None,
+        "pwd": None,
+    }
+
+
 def test_unknown_road_fare_class_keeps_the_route_itinerary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,6 +659,26 @@ WK,1,1,1,1,1,0,0,20200101,20351231
         route for route in routes_payload if route["legs"][0]["route_id"] == "RFAST"
     )
     assert fast_route["walking_distance_meters"] > 0
+
+    with running_server(data, monkeypatch, FareCalculator()) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.58, "longitude": 120.98},
+                "destination": {"latitude": 14.60, "longitude": 121.0},
+                "departure_time": "2026-06-01T07:30:00+08:00",
+                "max_results": 2,
+            },
+        ) as response:
+            unavailable_fare_routes = json.loads(response.read())["routes"]
+
+    assert unavailable_fare_routes[0]["legs"][0]["route_id"] == "RFAST"
+    assert unavailable_fare_routes[1]["legs"][0]["route_id"] == "RCHEAP"
+    assert all(route["total_fare"] is None for route in unavailable_fare_routes)
+    assert all(
+        route["fares_by_passenger"]["regular"] is None
+        for route in unavailable_fare_routes
+    )
 
 
 def test_returns_clipped_gtfs_shape_for_ride(

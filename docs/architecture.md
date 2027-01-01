@@ -107,9 +107,11 @@ transport data explicit:
 
 1. **Flutter mobile app** owns screens, user input, map presentation, GPS
    permissions/location, and calls to the backend.
-2. **FastAPI backend** validates requests, enforces the supported-area policy,
-   composes walking/jeepney/LRT legs, ranks alternatives, and calls external
-   walking-routing services when configured.
+2. **Current backend:** a Python standard-library HTTP server validates
+   coordinates, snaps them to GTFS stops, plans direct or one-transfer routes,
+   and returns historical estimates. A different framework or external
+   routing service would be a future design change, not part of the running
+   server.
 3. **Supabase PostgreSQL** stores verified landmarks, routes, stops, boarding
    and drop-off points, LRT stations, and route metadata. Add PostGIS only if
    spatial queries justify it.
@@ -165,7 +167,7 @@ No dependencies were added in Phase 0.
 | Phase 1 | `latlong2` 0.10.1 | Geographic coordinates used by the map package |
 | Phase 1 | OpenStreetMap standard raster tiles | HTTPS tile endpoint; visible attribution, appropriate native User-Agent, and provider-compliant caching are configured |
 | Phase 2 | `geolocator` 14.1.2 | Location service checks and permission-aware current location |
-| Phase 4 | FastAPI, Pydantic, Uvicorn | Local read-only transit data and route-planning API |
+| Phase 4 | Python standard library | Read-only transit data and route-planning API |
 | Phase 4 | `http` | Flutter HTTP client for the transit API |
 | Phase 5 | SQLAlchemy and `psycopg` | PostgreSQL/Supabase schema, server-side persistence, and data retrieval |
 | Later data phase | PostGIS, if justified | Add spatial database features only when required; keep all database credentials on the backend |
@@ -267,20 +269,16 @@ before redistributing or changing how the data is used.
 
 ## Phase 4 implementation
 
-The local FastAPI service exposes `/health`, paginated `/api/v1/stops` search,
-and `/api/v1/routes/plan`. Transit CSV data is loaded and validated once when
-the service starts; the API is read-only and has no database or secrets. Route
-requests accept stop IDs, validate that both are in the loaded City of Manila
-feed, and return direct and up-to-one-transfer options in the Phase 3 ranking
-order. It does not expose the historical stop times as live departures.
+The running backend is a Python standard-library server implemented with
+`BaseHTTPRequestHandler` and `ThreadingHTTPServer`. It exposes `GET /health`,
+`POST /plan`, and `OPTIONS /plan`; the FastAPI `/api/v1/*` endpoints described
+in earlier Phase 4 notes are not part of the running service. The server loads
+GTFS and fare data at startup and returns direct or one-transfer route
+estimates. See [api.md](api.md) for its current request and response contract.
 
-The Flutter app fetches the complete stop list in bounded pages and submits
-route searches to the backend. Its default API URL targets localhost on desktop
-and web and the Android emulator host bridge on Android; it can be overridden
-with `QUICKROUTE_API_BASE_URL`. Debug Android builds allow cleartext HTTP for
-local development only. Release Android builds retain platform cleartext
-defaults. For a physical device, use the development computer's LAN address
-only on a trusted network.
+The Flutter app calls `/plan` and can use `QUICKROUTE_API_BASE_URL` to override
+its default API URL. Debug builds may use HTTP for local development; release
+and profile builds require HTTPS.
 
 ## Phase 4 verification record
 
@@ -296,49 +294,36 @@ only on a trusted network.
 
 ## Phase 4.5 security hardening
 
-The FastAPI service now uses an exact CORS origin allowlist configured through
-`QUICKROUTE_CORS_ORIGINS`, with separate development defaults and an empty
-production default. Production requires explicitly configured HTTPS browser
-origins and disables interactive API documentation. Credentials are disabled;
-CORS is not authentication and does not secure native app requests.
+The running server uses an exact CORS origin allowlist configured through
+`QUICKROUTE_CORS_ORIGINS`, with development defaults and no production origins
+by default. The API has no authentication or rate limiting; CORS is not
+authentication and does not restrict native app requests.
 
-The Flutter API client accepts HTTP only in debug builds, keeps its 15-second
-request timeout, avoids displaying backend error details, and validates
-geographic coordinate ranges. Backend request validation rejects unexpected
-fields and bounds inputs. GPS remains user-triggered, foreground-only,
-unpersisted, and is not sent to the backend. Flutter runtime configuration is
-provided with `--dart-define`; `.env` is neither loaded nor packaged. Backend
-environment values are set directly in the shell or hosting environment. See
-[security.md](security.md) for setup, test coverage, and remaining risks.
+The Flutter API client permits HTTP only in debug builds and uses a 60-second
+request timeout by default. The backend validates coordinates, bounds route
+result counts, and caps request bodies at 16 KiB; it does not explicitly reject
+unknown JSON fields. See [security.md](security.md) for configuration and
+remaining risks.
 
-No production host or domain is configured. The backend remains a local,
-read-only prototype without authentication or rate limiting. Device-level GPS
-and network validation remains pending; see the security document before any
-public deployment.
+The repository includes a Render service configuration and the Flutter client
+has a deployed API URL default. Confirm the live service revision, production
+CORS origin, and device-level connectivity separately before release.
 
 ## Phase 5 backend and database foundation
 
-The existing FastAPI service was retained and extended with SQLAlchemy models
-for locations, transport modes, jeepney routes/stops/segments, LRT lines and
-stations, and station connections. A server-only `DATABASE_URL` connects to
-Supabase PostgreSQL through psycopg; remote PostgreSQL URLs require TLS. On
-startup, the schema is created and the existing 2013–15 GTFS feed is seeded
-only when the locations table is empty.
+SQLAlchemy models and a FastAPI database API module exist as a separate
+foundation, but they are not mounted by the running standard-library server.
+The deployed `/health` and `/plan` API does not expose the database module's
+`/api/*` routes, and live Supabase/PostgreSQL connectivity has not been
+verified. Treat database activation as future work unless persistence becomes
+an explicit requirement.
 
-The database API provides location listing/search, historical jeepney route
-and LRT line retrieval, nearby LRT station lookup, and a database readiness
-health check. The legacy Phase 4 endpoints remain available without a database;
-the new data endpoints return `503` until `DATABASE_URL` is configured.
-`lrt_station_connections` is intentionally left unseeded because the feed does
-not supply verified transfer-connection data. See [api.md](api.md) for table
-details, endpoint parameters, and Supabase setup.
-
-Backend tests passed (15 tests) against an in-memory SQLite database. A
-separate smoke check seeded the bundled GTFS data into SQLite and exercised
-the new endpoints. A live Supabase connection is unverified because no project
-connection URL is configured. This prototype creates schema with SQLAlchemy
-metadata rather than versioned migrations; do not use that as a production
-migration strategy.
+Earlier database-module tests passed (15 tests) against an in-memory SQLite
+database, and a separate smoke check seeded the bundled GTFS data into SQLite.
+These checks do not mean the database API is mounted by the running server.
+Live Supabase connectivity is unverified. The module creates schema with
+SQLAlchemy metadata rather than versioned migrations; do not use that as a
+production migration strategy.
 
 ## Place search and route geometry
 
