@@ -205,4 +205,9 @@ defines such as `QUICKROUTE_API_BASE_URL`, `OSRM_WALKING_URL`,
 `OSRM_DRIVING_URL`, and `CARTO_RASTER_TILE_URL`; a local `.env` file is not
 required or bundled. Release builds default to the deployed Render API at
 `https://quickroute-transit-api.onrender.com`; `QUICKROUTE_API_BASE_URL` can
-override it. Debug builds without that define use the local development API.
+override it. Debug Android builds without that define use
+`http://10.0.2.2:8000`, which is reachable from an Android emulator but not a
+physical phone. To use the deployed API from a debug phone, pass
+`--dart-define=QUICKROUTE_API_BASE_URL=https://quickroute-transit-api.onrender.com`.
+For a local backend on a physical phone, use the computer's reachable LAN
+address instead.

@@ -3,6 +3,7 @@ import json
 import os
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1182,6 +1183,62 @@ T1,00:00:00,24:00:00,600,0
     assert payload["destination_stop"]["id"] == "DEST"
     assert payload["routes"]
     assert payload["routes"][0]["walking_distance_meters"] > 0
+
+
+def test_stops_searching_nearby_pairs_after_collecting_enough_itineraries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+A2,Nearby origin,14.5805,120.9800
+B,Destination,14.6000,121.0000
+B2,Nearby destination,14.6005,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Direct route
+""",
+        trips_csv="""trip_id,route_id
+T1,R1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+""",
+    )
+    prototype = data._rides_by_endpoints[("A", "B")][0]
+    itineraries = [
+        (replace(prototype, route=replace(prototype.route, id=f"R{index}")),)
+        for index in range(100)
+    ]
+    searched_pairs: list[tuple[str, str]] = []
+
+    def candidate_itineraries(
+        origin_stop_id: str,
+        destination_stop_id: str,
+        departure_time: datetime,
+    ) -> list[tuple]:
+        searched_pairs.append((origin_stop_id, destination_stop_id))
+        return itineraries
+
+    monkeypatch.setattr(data, "_candidate_itineraries", candidate_itineraries)
+
+    result = data.best_connected_stops(
+        (14.5800, 120.9800),
+        (14.6000, 121.0000),
+        5,
+        1000,
+        datetime(2026, 6, 1, 7),
+    )
+
+    assert searched_pairs == [("A", "B")]
+    assert len(result[-1]) == 5
 
 
 class CandidatePoolFareCalculator(FareCalculator):

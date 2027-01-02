@@ -568,6 +568,8 @@ class TransitData:
                     + previous.egress_distance_meters
                 ):
                     candidates_by_signature[signature] = candidate
+            if len(candidates_by_signature) >= max(100, max_results * 10):
+                break
         if representative_pair is not None:
             selected = self._select_itinerary_candidates(
                 list(candidates_by_signature.values()),
@@ -649,6 +651,28 @@ class TransitData:
                 seen.add(key)
                 candidates.append(rides)
 
+        third_ride_origins = {
+            origin_id
+            for origin_id, end_id in self._rides_by_endpoints
+            if end_id == destination_stop_id
+        }
+        possible_second_alightings = {destination_stop_id}
+        for third_origin_id in third_ride_origins:
+            possible_second_alightings.update(
+                stop_id
+                for stop_id, _ in self._transfer_neighbours[third_origin_id]
+            )
+        relevant_second_rides_by_origin = {
+            origin_id: tuple(
+                ride
+                for second_alighting_id in possible_second_alightings
+                for ride in self._rides_by_endpoints.get(
+                    (origin_id, second_alighting_id), ()
+                )
+            )
+            for origin_id in self.rides_by_origin
+        }
+
         for first_ride in self.rides_by_origin.get(origin_stop_id, []):
             first_estimate = first_ride.estimate(
                 departure_time,
@@ -664,6 +688,7 @@ class TransitData:
                 continue
             first_route_id = first_ride.route.id
             first_alighting_id = first_ride.stops[-1].id
+            first_stop_ids = {stop.id for stop in first_ride.stops[:-1]}
             for second_origin_id, first_transfer_distance in (
                 self._transfer_neighbours[first_alighting_id]
             ):
@@ -674,13 +699,12 @@ class TransitData:
                         + self._walking_minutes(first_transfer_distance)
                     )
                 )
-                for second_ride in self.rides_by_origin.get(
-                    second_origin_id, []
+                for second_ride in relevant_second_rides_by_origin.get(
+                    second_origin_id, ()
                 ):
                     if (
                         second_ride.route.id == first_route_id
-                        or second_ride.stops[-1].id
-                        in {stop.id for stop in first_ride.stops[:-1]}
+                        or second_ride.stops[-1].id in first_stop_ids
                     ):
                         continue
                     second_estimate = second_ride.estimate(
@@ -705,14 +729,13 @@ class TransitData:
                                 + self._walking_minutes(second_transfer_distance)
                             )
                         )
-                        for third_ride in self.rides_by_origin.get(
-                            third_origin_id, []
+                        for third_ride in self._rides_by_endpoints.get(
+                            (third_origin_id, destination_stop_id), []
                         ):
-                            if (
-                                third_ride.route.id
-                                in {first_route_id, second_ride.route.id}
-                                or third_ride.stops[-1].id != destination_stop_id
-                            ):
+                            if third_ride.route.id in {
+                                first_route_id,
+                                second_ride.route.id,
+                            }:
                                 continue
                             third_estimate = third_ride.estimate(
                                 third_departure,
