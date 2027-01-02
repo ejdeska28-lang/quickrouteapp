@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: singapore
-    autoDeployTrigger: commit
+    autoDeployTrigger: off
     buildCommand: python -m pip install -r backend/requirements.txt
     startCommand: python backend/app/main.py
     healthCheckPath: /health
