@@ -180,17 +180,18 @@ void main() {
     );
     expect(route.fareForPassenger('Regular'), isNull);
     expect(route.fareRange?.status, 'provisional');
-    expect(route.fareRange?.minimum, 15);
-    expect(route.fareRange?.maximum, 18);
-    expect(route.fareRangeForPassenger('Student')?.minimum, 12);
-    expect(route.fareRangeForPassenger('Student')?.maximum, 14.4);
+    expect(route.fareRange?.minimum, 10);
+    expect(route.fareRange?.maximum, 12);
+    expect(route.fareRangeForPassenger('Student')?.minimum, 8);
+    expect(route.fareRangeForPassenger('Student')?.maximum, 9.6);
     state.selectRoute(route);
     await tester.pump();
+    expect(find.textContaining('Lowest estimated fare'), findsOneWidget);
     expect(
       find.textContaining('Estimated · Provisional · Student'),
       findsNWidgets(2),
     );
-    expect(find.textContaining('₱12.00–₱14.40'), findsNWidgets(2));
+    expect(find.textContaining('₱8.00–₱9.60'), findsNWidgets(2));
 
     expect(find.text('Fare basis'), findsOneWidget);
     await tester.tap(find.text('Fare basis'));
@@ -445,7 +446,7 @@ void main() {
   );
 
   test(
-    'routes missing road-transit geometry through ordered feed stops',
+    'keeps missing transit geometry unavailable while routing walks',
     () async {
       SharedPreferences.setMockInitialValues({});
       final geometry = FakeRouteGeometryService();
@@ -481,15 +482,14 @@ void main() {
       final transitLeg = state.selectedRoute.legs.singleWhere(
         (leg) => leg.transportMode == 'Jeepney',
       );
-      expect(geometry.profiles, [
-        OsrmProfile.walking,
-        OsrmProfile.driving,
-        OsrmProfile.walking,
-      ]);
-      expect(geometry.waypointLists[1], [const LatLng(14.57, 120.985)]);
-      expect(transitLeg.geometryIsRoutedApproximation, isTrue);
+      expect(geometry.profiles, [OsrmProfile.walking, OsrmProfile.walking]);
+      expect(geometry.waypointLists, [[], []]);
+      expect(transitLeg.geometryIsRoutedApproximation, isFalse);
       expect(transitLeg.geometryIsApproximate, isTrue);
-      expect(transitLeg.path, contains(const LatLng(14.57, 120.985)));
+      expect(
+        transitLeg.intermediateStops.map((stop) => stop.location),
+        contains(const LatLng(14.57, 120.985)),
+      );
     },
   );
 
@@ -613,6 +613,70 @@ void main() {
       );
     },
   );
+
+  test('maps backend walking transfers as explicit walking legs', () async {
+    SharedPreferences.setMockInitialValues({});
+    final plan = _timedPlan(includeTransfer: true);
+    final route = (plan['routes'] as List).single as Map<String, Object?>;
+    final rides = (route['legs'] as List)
+        .map((ride) => Map<String, Object?>.from(ride as Map))
+        .toList();
+    rides[1]['boarding_stop'] = _stop(
+      'X2',
+      'Nearby stop',
+      14.581,
+      120.99,
+    );
+    route
+      ..['legs'] = rides
+      ..['walking_distance_meters'] = 411
+      ..['transfer_walking_distance_meters'] = 111
+      ..['estimated_minutes'] = 31
+      ..['transfer_walks'] = [
+        {
+          'after_ride_index': 0,
+          'from_stop': _stop(
+            'X',
+            'Central Station',
+            14.58,
+            120.99,
+          ),
+          'to_stop': _stop('X2', 'Nearby stop', 14.581, 120.99),
+          'distance_meters': 111,
+          'estimated_minutes': 2,
+        },
+      ];
+    final state = QuickRouteState(
+      routeGeometryService: FakeRouteGeometryService(
+        failureMessage: 'Service unavailable',
+      ),
+      gtfsLoader: () async {
+        throw const TransitDataException('Fixture feed unavailable.');
+      },
+      transitPlanner: _apiClient(
+        (_) async => http.Response(jsonEncode(plan), 200),
+      ),
+      clock: () => DateTime(2026, 6, 1, 8),
+    );
+    addTearDown(state.dispose);
+    await state.transitDataReady;
+
+    state
+      ..setOriginPlace(_place('origin', 14.56, 120.98))
+      ..setDestinationPlace(_place('destination', 14.60, 121));
+    await _waitForApi(state);
+    await _waitForRouteGeometry(state);
+
+    final routeOption = state.selectedRoute;
+    expect(
+      routeOption.legs.map((leg) => leg.transportMode),
+      ['Walk', 'Jeepney', 'Walk', 'Bus', 'Walk'],
+    );
+    expect(routeOption.walkingDistance, 411);
+    expect(routeOption.walkingMinutes, 6);
+    expect(routeOption.durationBreakdownMinutes, 31);
+    expect(routeOption.totalMinutes, 31);
+  });
 }
 
 TransitPlanner _apiClient(
@@ -738,6 +802,49 @@ Map<String, Object?> _provisionalFarePlan() {
   final leg = legs.single as Map<String, Object?>;
   final fareQuote = leg['fare_quote'] as Map<String, Object?>;
   fareQuote['fare_range'] = range;
+  final fareBasis = range['fare_basis'] as Map<String, Object?>;
+  routes.add({
+    ...route,
+    'id': 'gtfs-low-range',
+    'title': 'Lower provisional fare route',
+    'fare_range': {
+      ...range,
+      'minimum': 10.0,
+      'maximum': 12.0,
+      'fare_basis': {
+        ...fareBasis,
+        'discounted_ranges': {
+          'student': {'minimum': 8.0, 'maximum': 9.6},
+          'senior': {'minimum': 8.0, 'maximum': 9.6},
+          'pwd': {'minimum': 8.0, 'maximum': 9.6},
+        },
+      },
+    },
+    'legs': [
+      {
+        ...leg,
+        'route_id': 'J2',
+        'route_name': 'J2',
+        'route_long_name': 'Lower range jeepney',
+        'fare_quote': {
+          ...fareQuote,
+          'fare_range': {
+            ...range,
+            'minimum': 10.0,
+            'maximum': 12.0,
+            'fare_basis': {
+              ...fareBasis,
+              'discounted_ranges': {
+                'student': {'minimum': 8.0, 'maximum': 9.6},
+                'senior': {'minimum': 8.0, 'maximum': 9.6},
+                'pwd': {'minimum': 8.0, 'maximum': 9.6},
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
   return plan;
 }
 

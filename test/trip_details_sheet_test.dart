@@ -370,70 +370,59 @@ J1,jeepney
     );
   });
 
-  test(
-    'selected route replaces approximate lines with OSRM geometry',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final geometryService = FakeRouteGeometryService();
-      final state = QuickRouteState(
-        routeGeometryService: geometryService,
-        clock: () => DateTime(2026, 6, 1, 8),
+  test('selected route routes walking geometry without drawing road approximations', () async {
+    SharedPreferences.setMockInitialValues({});
+    final geometryService = FakeRouteGeometryService();
+    final state = QuickRouteState(
+      routeGeometryService: geometryService,
+      clock: () => DateTime(2026, 6, 1, 8),
+    );
+    await state.transitDataReady;
+    state
+      ..setOriginPlace(mockPlaces.firstWhere((place) => place.id == 'sampaloc'))
+      ..setDestinationPlace(
+        mockPlaces.firstWhere((place) => place.id == 'taft-pedro-gil'),
       );
-      await state.transitDataReady;
-      state
-        ..setOriginPlace(
-          mockPlaces.firstWhere((place) => place.id == 'sampaloc'),
-        )
-        ..setDestinationPlace(
-          mockPlaces.firstWhere((place) => place.id == 'taft-pedro-gil'),
-        );
-      final roadRoute = state.routes.firstWhere(
-        (route) => route.legs.any((leg) => leg.transportMode == 'Jeepney'),
-      );
+    final roadRoute = state.routes.firstWhere(
+      (route) => route.legs.any((leg) => leg.transportMode == 'Jeepney'),
+    );
 
-      state.selectRoute(roadRoute);
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+    state.selectRoute(roadRoute);
+    await Future<void>.delayed(const Duration(milliseconds: 1));
 
-      expect(geometryService.profiles, contains(OsrmProfile.walking));
-      expect(geometryService.profiles, contains(OsrmProfile.driving));
-      expect(state.isRouteGeometryLoading, isFalse);
-      expect(
-        state.routeGeometryNotice,
-        contains(
-          'road-transit lines follow the road network as approximations',
-        ),
-      );
-      expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
-      expect(
-        state.selectedRoute.geometry?.last,
-        state.destinationPlace?.location,
-      );
-      final selectedRide = state.selectedRoute.legs.singleWhere(
-        (leg) => leg.transportMode != 'Walk',
-      );
-      expect(selectedRide.geometryIsApproximate, isTrue);
-      expect(selectedRide.geometryIsRoutedApproximation, isTrue);
-      expect(
-        state.selectedRoute.legs
-            .where((leg) => leg.transportMode == 'Walk')
-            .every(
-              (leg) => !leg.geometryIsApproximate && leg.durationAvailable,
-            ),
-        isTrue,
-      );
-      final originalRide = roadRoute.legs.singleWhere(
-        (leg) => leg.transportMode != 'Walk',
-      );
-      expect(selectedRide.path.first, originalRide.path.first);
-      expect(selectedRide.path.last, originalRide.path.last);
-      expect(
-        selectedRide.path,
-        containsAll(
-          originalRide.intermediateStops.map((stop) => stop.location),
-        ),
-      );
-    },
-  );
+    expect(geometryService.profiles, contains(OsrmProfile.walking));
+    expect(geometryService.profiles, isNot(contains(OsrmProfile.driving)));
+    expect(state.isRouteGeometryLoading, isFalse);
+    expect(
+      state.routeGeometryNotice,
+      contains('Transit geometry is unavailable'),
+    );
+    expect(state.selectedRoute.geometry?.first, state.originPlace?.location);
+    expect(
+      state.selectedRoute.geometry?.last,
+      state.destinationPlace?.location,
+    );
+    final selectedRide = state.selectedRoute.legs.singleWhere(
+      (leg) => leg.transportMode != 'Walk',
+    );
+    expect(selectedRide.geometryIsApproximate, isTrue);
+    expect(selectedRide.geometryIsRoutedApproximation, isFalse);
+    expect(
+      state.selectedRoute.legs
+          .where((leg) => leg.transportMode == 'Walk')
+          .every((leg) => !leg.geometryIsApproximate && leg.durationAvailable),
+      isTrue,
+    );
+    final originalRide = roadRoute.legs.singleWhere(
+      (leg) => leg.transportMode != 'Walk',
+    );
+    expect(selectedRide.path.first, originalRide.path.first);
+    expect(selectedRide.path.last, originalRide.path.last);
+    expect(
+      selectedRide.intermediateStops.map((stop) => stop.location),
+      containsAll(originalRide.intermediateStops.map((stop) => stop.location)),
+    );
+  });
 
   test('OSRM failures keep the preview route and show a notice', () async {
     SharedPreferences.setMockInitialValues({});

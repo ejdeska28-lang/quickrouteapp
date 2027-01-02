@@ -1376,6 +1376,14 @@ class QuickRouteState extends ChangeNotifier {
               route.fareForPassenger(passengerType) != null,
         )
         .toList(growable: false);
+    final estimatedFareCandidates = uniqueRoutes
+        .where((route) {
+          final range = route.fareRangeForPassenger(passengerType);
+          return _hasTransitLeg(route) &&
+              range?.status == 'provisional' &&
+              range?.minimum != null;
+        })
+        .toList(growable: false);
 
     addWinner(optimalRoute, 'Optimal');
     addWinner(fastestRoute, 'Fastest');
@@ -1386,6 +1394,10 @@ class QuickRouteState extends ChangeNotifier {
       addWinner(fastestTransitRoute, 'Fastest transit');
     }
     addWinner(_cheapestRoute(cheapestCandidates, passengerType), 'Cheapest');
+    addWinner(
+      _lowestEstimatedFareRoute(estimatedFareCandidates, passengerType),
+      'Lowest estimated fare',
+    );
 
     if (orderedWinnerSignatures.isEmpty) return [uniqueRoutes.first];
     return [
@@ -1413,14 +1425,34 @@ class QuickRouteState extends ChangeNotifier {
     });
   }
 
+  DemoRoute? _lowestEstimatedFareRoute(
+    List<DemoRoute> candidates,
+    String passengerType,
+  ) {
+    if (candidates.isEmpty) return null;
+    return candidates.reduce((a, b) {
+      final aMinimum = a.fareRangeForPassenger(passengerType)!.minimum!;
+      final bMinimum = b.fareRangeForPassenger(passengerType)!.minimum!;
+      if (aMinimum != bMinimum) return aMinimum < bMinimum ? a : b;
+      return a.totalMinutes <= b.totalMinutes ? a : b;
+    });
+  }
+
   DemoRoute _routeWithRankLabels(DemoRoute route, Set<String> rankings) {
-    const rankingLabels = {'Optimal', 'Fastest', 'Fastest transit', 'Cheapest'};
+    const rankingLabels = {
+      'Optimal',
+      'Fastest',
+      'Fastest transit',
+      'Cheapest',
+      'Lowest estimated fare',
+    };
     final tags = route.tags.difference(rankingLabels)..addAll(rankings);
     final label = const [
       'Optimal',
       'Fastest',
       'Fastest transit',
       'Cheapest',
+      'Lowest estimated fare',
     ].firstWhere(rankings.contains, orElse: () => route.label);
     return route.copyWith(
       label: label,
@@ -1542,9 +1574,14 @@ class QuickRouteState extends ChangeNotifier {
       (total, ride) =>
           total + (ride.estimatedMinutes ?? 0) + (ride.waitMinutes ?? 0),
     );
+    final transferWalkMinutes = apiRoute.transferWalks.fold<int>(
+      0,
+      (total, walk) => total + walk.estimatedMinutes,
+    );
     int? legacyWalkingMinutes;
     if (apiRoute.estimatedMinutes != null && rideDurationsKnown) {
-      legacyWalkingMinutes = apiRoute.estimatedMinutes! - rideAndWaitMinutes;
+      legacyWalkingMinutes =
+          apiRoute.estimatedMinutes! - rideAndWaitMinutes - transferWalkMinutes;
       if (legacyWalkingMinutes < 0) {
         throw const FormatException(
           'Route total is shorter than its ride and wait durations.',
@@ -1599,8 +1636,9 @@ class QuickRouteState extends ChangeNotifier {
         ),
       );
     }
-    legs.addAll([
-      for (final ride in apiRoute.rides)
+    for (var rideIndex = 0; rideIndex < apiRoute.rides.length; rideIndex++) {
+      final ride = apiRoute.rides[rideIndex];
+      legs.add(
         Segment(
           transportMode: ride.route.modeLabel,
           origin: ride.boardingStop.name,
@@ -1639,7 +1677,35 @@ class QuickRouteState extends ChangeNotifier {
           serviceStatus: ride.serviceStatus,
           durationAvailable: ride.estimatedMinutes != null,
         ),
-    ]);
+      );
+      for (final transferWalk in apiRoute.transferWalks.where(
+        (walk) => walk.afterRideIndex == rideIndex,
+      )) {
+        legs.add(
+          Segment(
+            transportMode: 'Walk',
+            origin: transferWalk.fromStop.name,
+            destination: transferWalk.toStop.name,
+            direction: 'Walk to ${transferWalk.toStop.name}',
+            estimatedMinutes: transferWalk.estimatedMinutes,
+            fare: 0,
+            originPlace: _placeFromTransitStop(transferWalk.fromStop),
+            destinationPlace: _placeFromTransitStop(transferWalk.toStop),
+            walkingDistance: transferWalk.distanceMeters,
+            geometry: [
+              transferWalk.fromStop.location,
+              transferWalk.toStop.location,
+            ],
+            geometryIsApproximate: true,
+            routeName: 'Walk',
+            startName: transferWalk.fromStop.name,
+            endName: transferWalk.toStop.name,
+            durationAvailable: true,
+            distanceMeters: transferWalk.distanceMeters,
+          ),
+        );
+      }
+    }
     if (egressMeters > 0) {
       final lastStop = apiRoute.rides.last.alightingStop;
       legs.add(
@@ -1831,21 +1897,7 @@ class QuickRouteState extends ChangeNotifier {
     final legs = <TransportLeg>[];
     for (final leg in route.legs) {
       final isWalking = leg.transportMode == 'Walk';
-      final isRoadTransit =
-          leg.transportMode == 'Jeepney' ||
-          leg.transportMode == 'Bus' ||
-          leg.transportMode == 'City bus (PUB)' ||
-          leg.transportMode == 'E-jeep' ||
-          leg.transportMode == 'Traditional jeepney';
-      final shouldRouteTransit =
-          isRoadTransit &&
-          leg.geometryIsApproximate &&
-          !leg.geometryIsRoutedApproximation;
-      final profile = isWalking
-          ? OsrmProfile.walking
-          : shouldRouteTransit
-          ? OsrmProfile.driving
-          : null;
+      final profile = isWalking ? OsrmProfile.walking : null;
       final path = leg.path;
       if (profile == null || path.length < 2) {
         legs.add(leg);
@@ -1854,34 +1906,22 @@ class QuickRouteState extends ChangeNotifier {
       try {
         final result = await _routeGeometryService.routeThrough(
           origin: path.first,
-          waypoints: shouldRouteTransit
-              ? leg.intermediateStops.map((stop) => stop.location).toList()
-              : const [],
+          waypoints: const [],
           destination: path.last,
           profile: profile,
         );
-        if (profile == OsrmProfile.walking) {
-          final routedDistance = result.distanceMeters.round();
-          final routedMinutes = (result.durationSeconds / 60).ceil();
-          legs.add(
-            leg.copyWith(
-              geometry: result.geometry,
-              geometryIsApproximate: false,
-              estimatedMinutes: routedMinutes,
-              walkingDistance: routedDistance,
-              distanceMeters: routedDistance,
-              durationAvailable: true,
-            ),
-          );
-        } else {
-          legs.add(
-            leg.copyWith(
-              geometry: result.geometry,
-              geometryIsApproximate: true,
-              geometryIsRoutedApproximation: true,
-            ),
-          );
-        }
+        final routedDistance = result.distanceMeters.round();
+        final routedMinutes = (result.durationSeconds / 60).ceil();
+        legs.add(
+          leg.copyWith(
+            geometry: result.geometry,
+            geometryIsApproximate: false,
+            estimatedMinutes: routedMinutes,
+            walkingDistance: routedDistance,
+            distanceMeters: routedDistance,
+            durationAvailable: true,
+          ),
+        );
       } on OsrmRoutingException catch (error) {
         hasFailure = true;
         failureMessage ??= error.message;
@@ -1907,19 +1947,12 @@ class QuickRouteState extends ChangeNotifier {
     _isRouteGeometryLoading = false;
     final geometryNotices = <String>[
       if (hasFailure)
-        'Some walking or road-transit lines are approximate because OSRM is unavailable'
+        'Some walking lines are approximate because OSRM is unavailable'
             '${failureMessage == null ? '.' : ': $failureMessage'}',
       if (legs.any(
-        (leg) =>
-            leg.transportMode != 'Walk' &&
-            ((leg.geometryIsApproximate &&
-                    !leg.geometryIsRoutedApproximation) ||
-                leg.path.length < 2),
+        (leg) => leg.transportMode != 'Walk' && leg.geometryIsApproximate,
       ))
         'Transit geometry is unavailable for some segments; only stop markers are shown.',
-      if (legs.any((leg) => leg.geometryIsRoutedApproximation))
-        'Some road-transit lines follow the road network as approximations, '
-            'not verified operator paths.',
     ];
     _routeGeometryNotice = geometryNotices.isEmpty
         ? null

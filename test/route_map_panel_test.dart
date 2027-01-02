@@ -63,7 +63,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('draws road-routed transit geometry as an approximation', (
+  testWidgets('does not draw OSRM road routes as transit geometry', (
     tester,
   ) async {
     const geometry = [
@@ -102,10 +102,7 @@ void main() {
         .children
         .whereType<PolylineLayer>()
         .expand((layer) => layer.polylines);
-    expect(
-      polylines.any((line) => line.points.length == geometry.length),
-      isTrue,
-    );
+    expect(polylines, isEmpty);
   });
 
   testWidgets('does not draw a straight-line transit fallback', (tester) async {

@@ -29,9 +29,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_ROOT = PROJECT_ROOT / "docs" / "data"
 MAX_REQUEST_BODY_BYTES = 16 * 1024
 DEFAULT_MAX_SNAP_DISTANCE_METERS = 1000
+MAX_TRANSFER_WALK_METERS = 300
 MAX_SHAPE_STOP_DISTANCE_METERS = 200
 MAX_SHAPE_SEGMENT_DISTANCE_METERS = 5000
 OSRM_REQUEST_TIMEOUT_SECONDS = 5
+MIN_WAIT_ROAD_MINUTES = 5
+MIN_WAIT_RAIL_MINUTES = 2
+TRANSFER_PENALTY_MINUTES = 20
 DATA_SOURCE = "Sakay.ph / DOTC GTFS"
 DATA_VINTAGE = "2013-2015"
 ESTIMATE_DISCLAIMER = (
@@ -174,6 +178,11 @@ class Ride:
             return None
         durations.sort()
         duration = durations[len(durations) // 2]
+        minimum_wait = (
+            MIN_WAIT_RAIL_MINUTES
+            if self.route.mode in ("lrt1", "lrt2")
+            else MIN_WAIT_ROAD_MINUTES
+        )
         headways = [
             window.headway_seconds
             for schedule in available
@@ -181,15 +190,19 @@ class Ride:
             if window.start_seconds <= second_of_day < window.end_seconds
         ]
         if headways:
-            return duration, math.ceil(sum(headways) / len(headways) / 120)
+            return duration, max(
+                minimum_wait,
+                math.ceil(sum(headways) / len(headways) / 120),
+            )
         exact_departures = [
             schedule.departure_seconds
             for schedule in available
             if schedule.departure_seconds is not None
         ]
         if exact_departures:
-            return duration, math.ceil(
-                (min(exact_departures) - second_of_day) / 60
+            return duration, max(
+                minimum_wait,
+                math.ceil((min(exact_departures) - second_of_day) / 60),
             )
         return duration, 0
 
@@ -330,6 +343,7 @@ class _ScoredItinerary:
     signature: tuple[tuple[str, str, str], ...]
     duration_minutes: int | None
     fares: dict[str, float | None]
+    estimated_fare_minimum: float | None
     walking_distance_meters: int
     transfers: int
     stop_count: int
@@ -347,6 +361,20 @@ class TransitData:
         self.routes = routes
         self.rides_by_origin = rides_by_origin
         self.calendars = calendars or {}
+        transfer_neighbours = {}
+        for stop_id, stop in stops.items():
+            neighbours = []
+            for other in stops.values():
+                distance = haversine_meters(
+                    stop.latitude,
+                    stop.longitude,
+                    other.latitude,
+                    other.longitude,
+                )
+                if other.id == stop_id or distance <= MAX_TRANSFER_WALK_METERS:
+                    neighbours.append((other.id, distance))
+            transfer_neighbours[stop_id] = tuple(neighbours)
+        self._transfer_neighbours = transfer_neighbours
         self._rides_by_endpoints: dict[tuple[str, str], list[Ride]] = defaultdict(list)
         for origin_id, rides in rides_by_origin.items():
             for ride in rides:
@@ -556,6 +584,10 @@ class TransitData:
                     "egress_walking_distance_meters": round(
                         candidate.egress_distance_meters
                     ),
+                    "transfer_walking_distance_meters": sum(
+                        int(walk["distance_meters"])
+                        for walk in self._transfer_walks_for(candidate.rides)
+                    ),
                 }
                 for candidate in selected
             ]
@@ -628,24 +660,69 @@ class TransitData:
             if first_ride.stops[-1].id == destination_stop_id:
                 add_candidate((first_ride,))
                 continue
-            for next_ride in self._rides_by_endpoints.get(
-                (first_ride.stops[-1].id, destination_stop_id), []
+            if first_estimate[0] is None:
+                continue
+            first_route_id = first_ride.route.id
+            first_alighting_id = first_ride.stops[-1].id
+            for second_origin_id, first_transfer_distance in (
+                self._transfer_neighbours[first_alighting_id]
             ):
-                if first_estimate[0] is None:
-                    continue
-                transfer_departure = departure_time + timedelta(
-                    minutes=first_estimate[0] + first_estimate[1]
+                second_departure = departure_time + timedelta(
+                    minutes=(
+                        first_estimate[0]
+                        + first_estimate[1]
+                        + self._walking_minutes(first_transfer_distance)
+                    )
                 )
-                if (
-                    next_ride.route.id != first_ride.route.id
-                    and next_ride.estimate(
-                        transfer_departure,
+                for second_ride in self.rides_by_origin.get(
+                    second_origin_id, []
+                ):
+                    if (
+                        second_ride.route.id == first_route_id
+                        or second_ride.stops[-1].id
+                        in {stop.id for stop in first_ride.stops[:-1]}
+                    ):
+                        continue
+                    second_estimate = second_ride.estimate(
+                        second_departure,
                         self.calendars,
                         allow_unconfirmed_late_night_road=True,
                     )
-                    is not None
-                ):
-                    add_candidate((first_ride, next_ride))
+                    if second_estimate is None or second_estimate[0] is None:
+                        continue
+                    if second_ride.stops[-1].id == destination_stop_id:
+                        add_candidate((first_ride, second_ride))
+                        continue
+
+                    second_alighting_id = second_ride.stops[-1].id
+                    for third_origin_id, second_transfer_distance in (
+                        self._transfer_neighbours[second_alighting_id]
+                    ):
+                        third_departure = second_departure + timedelta(
+                            minutes=(
+                                second_estimate[0]
+                                + second_estimate[1]
+                                + self._walking_minutes(second_transfer_distance)
+                            )
+                        )
+                        for third_ride in self.rides_by_origin.get(
+                            third_origin_id, []
+                        ):
+                            if (
+                                third_ride.route.id
+                                in {first_route_id, second_ride.route.id}
+                                or third_ride.stops[-1].id != destination_stop_id
+                            ):
+                                continue
+                            third_estimate = third_ride.estimate(
+                                third_departure,
+                                self.calendars,
+                                allow_unconfirmed_late_night_road=True,
+                            )
+                            if third_estimate is not None:
+                                add_candidate(
+                                    (first_ride, second_ride, third_ride)
+                                )
         return candidates
 
     @staticmethod
@@ -663,8 +740,12 @@ class TransitData:
         departure_time: datetime,
     ) -> dict[str, object]:
         ride_responses = []
+        transfer_walks = self._transfer_walks_for(rides)
+        transfer_walks_by_ride = {
+            walk["after_ride_index"]: walk for walk in transfer_walks
+        }
         ride_departure = departure_time
-        for ride in rides:
+        for index, ride in enumerate(rides):
             estimate = ride.estimate(
                 ride_departure,
                 self.calendars,
@@ -677,10 +758,47 @@ class TransitData:
                 ride_departure += timedelta(
                     minutes=estimate[0] + estimate[1]
                 )
+            walk = transfer_walks_by_ride.get(index)
+            if walk is not None:
+                ride_departure += timedelta(minutes=walk["estimated_minutes"])
         return {
             "transfers": len(rides) - 1,
             "rides": ride_responses,
+            "transfer_walks": transfer_walks,
         }
+
+    @staticmethod
+    def _walking_minutes(distance_meters: float) -> int:
+        return max(0, round(distance_meters * 1.3 / 1.2 / 60))
+
+    def _transfer_walks_for(
+        self,
+        rides: tuple[Ride, ...],
+    ) -> list[dict[str, object]]:
+        transfer_walks = []
+        for index, (ride, next_ride) in enumerate(zip(rides, rides[1:])):
+            origin_stop = ride.stops[-1]
+            destination_stop = next_ride.stops[0]
+            distance_meters = haversine_meters(
+                origin_stop.latitude,
+                origin_stop.longitude,
+                destination_stop.latitude,
+                destination_stop.longitude,
+            )
+            if (
+                origin_stop.id == destination_stop.id
+                or distance_meters < 30
+                or distance_meters > MAX_TRANSFER_WALK_METERS
+            ):
+                continue
+            transfer_walks.append({
+                "after_ride_index": index,
+                "from_stop": _stop_response(origin_stop),
+                "to_stop": _stop_response(destination_stop),
+                "distance_meters": round(distance_meters),
+                "estimated_minutes": self._walking_minutes(distance_meters),
+            })
+        return transfer_walks
 
     def _select_itinerary_candidates(
         self,
@@ -697,7 +815,14 @@ class TransitData:
             ride_departure = departure_time
             ride_minutes = 0
             duration_available = True
-            for ride in candidate.rides:
+            transfer_walks = self._transfer_walks_for(candidate.rides)
+            transfer_walk_minutes = sum(
+                int(walk["estimated_minutes"]) for walk in transfer_walks
+            )
+            transfer_walks_by_ride = {
+                int(walk["after_ride_index"]): walk for walk in transfer_walks
+            }
+            for index, ride in enumerate(candidate.rides):
                 estimate = ride.estimate(
                     ride_departure,
                     self.calendars,
@@ -710,13 +835,24 @@ class TransitData:
                 ride_departure += timedelta(
                     minutes=estimate[0] + estimate[1]
                 )
+                walk = transfer_walks_by_ride.get(index)
+                if walk is not None:
+                    ride_departure += timedelta(
+                        minutes=int(walk["estimated_minutes"])
+                    )
             access_meters = round(candidate.access_distance_meters)
             egress_meters = round(candidate.egress_distance_meters)
-            walking_meters = access_meters + egress_meters
+            transfer_walks = self._transfer_walks_for(candidate.rides)
+            walking_meters = (
+                access_meters
+                + egress_meters
+                + sum(int(walk["distance_meters"]) for walk in transfer_walks)
+            )
             duration_minutes = (
                 ride_minutes
                 + math.ceil(access_meters / 75)
                 + math.ceil(egress_meters / 75)
+                + transfer_walk_minutes
                 if duration_available
                 else None
             )
@@ -739,12 +875,25 @@ class TransitData:
                 )
                 for passenger in ("regular", "student", "senior", "pwd")
             }
+            estimated_fare_minimum: float | None = None
+            if fare_calculator is not None:
+                ranges = [
+                    fare_calculator.fare_range_for_ride(ride, quote)
+                    for ride, quote in zip(candidate.rides, fare_quotes)
+                ]
+                route_range = _sum_fare_ranges(ranges)
+                if (
+                    route_range is not None
+                    and route_range.get("status") == "provisional"
+                ):
+                    estimated_fare_minimum = float(route_range["minimum"])
             scored.append(
                 _ScoredItinerary(
                     candidate,
                     self._itinerary_signature(candidate.rides),
                     duration_minutes,
                     fares,
+                    estimated_fare_minimum,
                     walking_meters,
                     len(candidate.rides) - 1,
                     sum(len(ride.stops) - 1 for ride in candidate.rides),
@@ -792,6 +941,64 @@ class TransitData:
             else None
         )
         add_winner(fastest)
+
+        reduced_transfers = min(
+            scored,
+            key=lambda candidate: (
+                candidate.duration_minutes
+                + candidate.transfers * TRANSFER_PENALTY_MINUTES
+                if candidate.duration_minutes is not None
+                else math.inf,
+                *stable_tie_break(candidate),
+            ),
+            default=None,
+        )
+        add_winner(reduced_transfers)
+
+        estimated_fare_candidates = [
+            candidate
+            for candidate in scored
+            if candidate.estimated_fare_minimum is not None
+        ]
+        estimated_cheapest = (
+            min(
+                estimated_fare_candidates,
+                key=lambda candidate: (
+                    candidate.estimated_fare_minimum,
+                    *stable_tie_break(candidate),
+                ),
+            )
+            if estimated_fare_candidates
+            else None
+        )
+        add_winner(estimated_cheapest)
+
+        modes = sorted({
+            ride.route.mode
+            for candidate in scored
+            for ride in candidate.candidate.rides
+        })
+        for mode in modes:
+            mode_candidates = [
+                candidate
+                for candidate in scored
+                if candidate.candidate.rides
+                and all(
+                    ride.route.mode == mode
+                    for ride in candidate.candidate.rides
+                )
+            ]
+            mode_alternative = min(
+                mode_candidates,
+                key=lambda candidate: (
+                    candidate.duration_minutes
+                    if candidate.duration_minutes is not None
+                    else math.inf,
+                    *stable_tie_break(candidate),
+                ),
+                default=None,
+            )
+            add_winner(mode_alternative)
 
         passengers = ("regular", "student", "senior", "pwd")
         for passenger in passengers:
@@ -2369,8 +2576,13 @@ def create_server(
                 walking_distance_meters = (
                     access_walking_distance_meters
                     + egress_walking_distance_meters
+                    + sum(
+                        int(walk["distance_meters"])
+                        for walk in itinerary.get("transfer_walks", [])
+                    )
                 )
                 itinerary_legs = itinerary["rides"]
+                transfer_walks = itinerary.get("transfer_walks", [])
                 rides = _rides_from_response(transit_data, itinerary)
                 fare_quotes = [fare_calculator.quote(ride) for ride in rides]
                 leg_fare_ranges = [
@@ -2502,6 +2714,10 @@ def create_server(
                     math.ceil(access_walking_distance_meters / 75)
                     + math.ceil(egress_walking_distance_meters / 75)
                     + sum(
+                        int(walk["estimated_minutes"])
+                        for walk in transfer_walks
+                    )
+                    + sum(
                         int(leg["estimated_minutes"]) + int(leg["wait_minutes"] or 0)
                         for leg in itinerary_legs
                         if isinstance(leg, dict)
@@ -2526,6 +2742,11 @@ def create_server(
                     "egress_walking_distance_meters": (
                         egress_walking_distance_meters
                     ),
+                    "transfer_walking_distance_meters": sum(
+                        int(walk["distance_meters"])
+                        for walk in transfer_walks
+                    ),
+                    "transfer_walks": transfer_walks,
                     "total_fare": fares_by_passenger["regular"],
                     "fares_by_passenger": fares_by_passenger,
                     "fare_range": route_fare_range,

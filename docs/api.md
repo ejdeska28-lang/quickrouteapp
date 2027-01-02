@@ -9,7 +9,7 @@ Supabase service.
 | Method and path | Purpose |
 |---|---|
 | `GET /health` | Process health; returns `{"status":"ok"}` |
-| `POST /plan` | Plan direct or one-transfer routes from two coordinates |
+| `POST /plan` | Plan historical direct, one-transfer, or two-transfer routes from two coordinates |
 | `OPTIONS /plan` | CORS preflight |
 
 ## Plan request
@@ -27,6 +27,9 @@ Coordinates are finite and within latitude/longitude bounds. `max_results`
 defaults to 5 and must be from 1 through 10. `departure_time` is an optional
 ISO-8601 timestamp; timestamps without an offset are interpreted as Manila
 local time. If omitted, the server uses its current Manila time.
+The planner searches itineraries with up to two transfers. It uses historical
+feed stops and schedule estimates; this limit does not imply that current
+service or real-time connections are available.
 
 ## Plan response
 
@@ -39,14 +42,30 @@ fare is not known; clients must not display those values as zero. Each leg
 includes its own quote source, effective date, and note when available.
 Each leg also includes `estimated_minutes` and `wait_minutes`, which are `null`
 when no schedule estimate is available. Route duration sums access/egress
-walking estimates, ride durations, and scheduled/headway waits; transfer walking
-and connection slack are not included. `calendar.txt`, `stop_times.txt`, and
+walking estimates, transfer walking estimates, ride durations, and
+scheduled/headway waits; connection slack is not included. A transfer may
+connect distinct GTFS stop IDs when their coordinates are within 300 metres.
+Such connections are listed in `transfer_walks`, with `after_ride_index`,
+`from_stop`, `to_stop`, `distance_meters`, and `estimated_minutes`.
+`transfer_walking_distance_meters` reports their combined distance.
+`walking_distance_meters` includes access, egress, and transfer walking.
+`calendar.txt`, `stop_times.txt`, and
 `frequencies.txt` provide service-day validity and time estimates; they are
 historical data, not live operations. The feed's calendar dates were extended
 during preparation and do not confirm that a route currently operates.
+Estimated waits use a five-minute minimum for bus and jeepney service and a
+two-minute minimum for rail, even when the feed's headway is shorter.
 `estimate_disclaimer` explicitly labels routes as historical estimates and
 states that current operation is unconfirmed. Official operating-hour
 references, where available, are not live departures or service-status data.
+The selected results can include the fastest itinerary, a scalar-fare-based
+cheapest itinerary, an optimal itinerary, and—when a complete provisional
+regular-fare range is available—the itinerary with the lowest estimated range
+minimum. The latter is an estimate, not an exact or guaranteed cheapest fare.
+They can also include a reduced-transfer alternative, scored with a
+twenty-minute penalty per transfer, and the fastest itinerary that uses only
+one transit mode. Existing scalar fare fields remain unchanged and are not
+populated from the provisional range.
 For bus and jeepney legs requested between 23:00 and 05:00, the planner may
 include a historical ride-duration estimate even when the feed has no active
 service window. These legs are marked
@@ -54,9 +73,9 @@ service window. These legs are marked
 Their route arrival estimate excludes that unknown wait and does not confirm
 that a vehicle is operating. Other legs return `service_status: null` when no
 special status applies.
-`walking_distance_meters` is the straight-line distance from each endpoint to
-its snapped stop, summed as an access/egress estimate; it is not pedestrian
-route geometry.
+Access and egress distances are straight-line estimates from each endpoint to
+its snapped stop; transfer distances are straight-line estimates between
+nearby stops. These are not pedestrian route geometry.
 Each leg also has `geometry` and `geometry_source`. `geometry` is `null` and
 the source is `unavailable` unless the trip pattern has one unambiguous GTFS
 shape whose ordered stop matches are within 200 metres and whose consecutive
@@ -68,10 +87,12 @@ segment, in addition to the existing `boarding_stop` and `alighting_stop`
 fields. Existing `route_id`, `route_name`, `route_long_name`, and `mode` fields
 identify the source route; route names and historical stop order are not proof
 of current service.
-The Flutter client may request an OSRM driving geometry through each ordered
-stop when a bus or jeepney has no usable GTFS shape. Such lines are explicitly
-road-routed approximations, not verified operator paths. Walking access and
-egress are routed separately with a pedestrian profile.
+The Flutter client does not draw OSRM driving routes as bus or jeepney geometry.
+When a leg has no usable GTFS shape, its transit path is unavailable and the
+client shows the ordered stop markers without connecting them. Walking access
+and egress are routed separately with a pedestrian profile. This avoids
+presenting a car route as a transit route; obtaining an actual vehicle path
+requires usable route geometry from a transit feed or operator source.
 
 Road-leg fares use a separate distance calculation and never use the displayed
 stop-to-stop straight-line estimate. For a bus or jeepney with an explicit

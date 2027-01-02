@@ -595,6 +595,7 @@ List<String> _rankingLabels(Set<String> rankings) => [
     'Fastest',
     'Fastest transit',
     'Cheapest',
+    'Lowest estimated fare',
   ])
     if (rankings.contains(label))
       label == 'Cheapest' ? 'Cheapest transit' : label,

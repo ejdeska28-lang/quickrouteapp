@@ -237,6 +237,118 @@ def test_health_and_route_planning(monkeypatch: pytest.MonkeyPatch) -> None:
             }
 
 
+def test_route_planner_finds_itinerary_with_two_transfers() -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+X,First transfer,14.59,120.99
+Y,Second transfer,14.60,121.00
+B,Destination,14.61,121.01
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,1,Origin to first transfer
+R2,2,First to second transfer
+R3,3,Second transfer to destination
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+R2,T2
+R3,T3
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,X,07:10:00,07:10:00
+T2,1,X,07:00:00,07:00:00
+T2,2,Y,07:20:00,07:20:00
+T3,1,Y,07:00:00,07:00:00
+T3,2,B,07:10:00,07:10:00
+""",
+        route_modes_csv="""route_id,mode
+R1,jeepney
+R2,bus
+R3,jeepney
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+T3,00:00:00,24:00:00,600,0
+""",
+    )
+
+    routes = data.plan_stop_ids(
+        "A",
+        "B",
+        10,
+        datetime(2026, 6, 1, 7),
+    )
+
+    two_transfer = next(
+        route for route in routes if route["transfers"] == 2
+    )
+    assert [
+        leg["route_id"] for leg in two_transfer["rides"]
+    ] == ["R1", "R2", "R3"]
+
+
+def test_route_selection_includes_lowest_provisional_range_without_scalar_fare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R_FAST,Fast,Fast route
+R_LOW,Low,Low range route
+R_EXACT,Exact,Exact range route
+""",
+        trips_csv="""route_id,trip_id
+R_FAST,T1
+R_LOW,T2
+R_EXACT,T3
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:10:00,07:10:00
+T2,1,A,07:00:00,07:00:00
+T2,2,B,07:20:00,07:20:00
+T3,1,A,07:00:00,07:00:00
+T3,2,B,07:30:00,07:30:00
+""",
+        route_modes_csv="""route_id,mode
+R_FAST,bus
+R_LOW,jeepney
+R_EXACT,bus
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+T3,00:00:00,24:00:00,600,0
+""",
+    )
+    with running_server(data, monkeypatch, RangeRankingFixture()) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.58, "longitude": 120.98},
+                "destination": {"latitude": 14.60, "longitude": 121.00},
+                "max_results": 2,
+            },
+        ) as response:
+            routes = json.loads(response.read())["routes"]
+
+    assert len(routes) == 2
+    assert [route["legs"][0]["route_id"] for route in routes] == [
+        "R_FAST",
+        "R_LOW",
+    ]
+    assert routes[1]["fare_range"]["status"] == "provisional"
+    assert routes[1]["fare_range"]["minimum"] == 10.0
+    assert routes[1]["total_fare"] is None
+    assert routes[1]["fares_by_passenger"]["regular"] is None
+
+
 def test_extended_calendar_plan_is_disclosed_as_unconfirmed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -391,6 +503,50 @@ class MixedRailRoadFareFixture(FareCalculator):
                 "note": "Synthetic test value; not a QuickRoute fare estimate.",
             }
         return super().fare_range_for_ride(ride, quote)
+
+
+class RangeRankingFixture(FareCalculator):
+    def __init__(self) -> None:
+        super().__init__()
+
+    def quote(self, ride):
+        if ride.route.mode in ("bus", "jeepney"):
+            return self._unavailable_road_quote(
+                "unavailable_unknown_vehicle_classification",
+                "Synthetic ranking fixture has no scalar fares.",
+            )
+        return None
+
+    def fare_range_for_ride(self, ride, quote):
+        if ride.route.mode not in ("bus", "jeepney"):
+            return super().fare_range_for_ride(ride, quote)
+        if ride.route.id == "R_EXACT":
+            return {
+                "currency": "PHP",
+                "minimum": 1.0,
+                "maximum": 2.0,
+                "status": "available",
+                "availability_reasons": [],
+                "fare_basis": {"passenger": "regular"},
+                "distance_source": "test_fixture",
+                "distance_status": "test_fixture",
+                "note": "Synthetic exact range fixture only.",
+            }
+        minimum, maximum = {
+            "R_FAST": (50.0, 60.0),
+            "R_LOW": (10.0, 20.0),
+        }[ride.route.id]
+        return {
+            "currency": "PHP",
+            "minimum": minimum,
+            "maximum": maximum,
+            "status": "provisional",
+            "availability_reasons": [],
+            "fare_basis": {"passenger": "regular"},
+            "distance_source": "test_fixture",
+            "distance_status": "test_fixture",
+            "note": "Synthetic ranking fixture only.",
+        }
 
 
 def test_lrt1_quote_includes_user_signage_qualifications() -> None:
@@ -1154,6 +1310,61 @@ WK,1,1,1,1,1,0,0,20200101,20351231
     )
 
 
+def test_selects_reduced_transfer_and_single_mode_alternatives() -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+O,Origin,14.5800,120.9800
+X,Transfer,14.6000,120.9800
+D,Destination,14.6200,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+J1,J1,First jeepney
+J2,J2,Second jeepney
+JD,JD,Direct jeepney
+BUS,BUS,Direct bus
+""",
+        trips_csv="""trip_id,route_id
+T1,J1
+T2,J2
+T3,JD
+T4,BUS
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,O,07:00:00,07:00:00
+T1,2,X,07:10:00,07:10:00
+T2,1,X,07:00:00,07:00:00
+T2,2,D,07:10:00,07:10:00
+T3,1,O,07:00:00,07:00:00
+T3,2,D,07:40:00,07:40:00
+T4,1,O,07:00:00,07:00:00
+T4,2,D,08:10:00,08:10:00
+""",
+        route_modes_csv="""route_id,mode
+J1,jeepney
+J2,jeepney
+JD,jeepney
+BUS,bus
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,09:00:00,600,0
+T2,07:00:00,09:00:00,600,0
+T3,07:00:00,09:00:00,600,0
+T4,07:00:00,09:00:00,600,0
+""",
+    )
+    departure_time = datetime.fromisoformat("2026-06-01T07:30:00+08:00")
+
+    two_options = data.plan_stop_ids("O", "D", 2, departure_time)
+    three_options = data.plan_stop_ids("O", "D", 3, departure_time)
+
+    assert [ride["route_id"] for ride in two_options[0]["rides"]] == ["J1", "J2"]
+    assert [ride["route_id"] for ride in two_options[1]["rides"]] == ["JD"]
+    assert any(
+        [ride["route_id"] for ride in option["rides"]] == ["BUS"]
+        for option in three_options
+    )
+
+
 def test_returns_clipped_gtfs_shape_for_ride(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1345,12 +1556,14 @@ T1,1,A,07:10:00,07:10:00
         )
 
 
-def test_does_not_transfer_between_different_nearby_stop_ids() -> None:
+def test_transfers_between_distinct_stops_within_walking_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     data = TransitData.from_csv_strings(
         stops_csv="""stop_id,stop_name,stop_lat,stop_lon
 A,Origin,14.5800,120.9800
 X1,First stop,14.5900,120.9900
-X2,Nearby different stop,14.5900,120.9900
+X2,Nearby different stop,14.5910,120.9900
 B,Destination,14.6000,121.0000
 """,
         routes_csv="""route_id,route_short_name,route_long_name
@@ -1371,11 +1584,81 @@ T2,00:00:00,24:00:00,600,0
 """,
     )
 
-    assert data.plan_stop_ids(
+    routes = data.plan_stop_ids(
         "A",
         "B",
         10,
         departure_time=datetime(2026, 6, 1, 7),
+    )
+
+    assert routes
+    assert [ride["route_id"] for ride in routes[0]["rides"]] == ["R1", "R2"]
+    transfer_walk = routes[0]["transfer_walks"][0]
+    assert transfer_walk["after_ride_index"] == 0
+    assert transfer_walk["from_stop"]["id"] == "X1"
+    assert transfer_walk["to_stop"]["id"] == "X2"
+    assert 30 <= transfer_walk["distance_meters"] <= 300
+    assert transfer_walk["estimated_minutes"] > 0
+
+    with running_server(data, monkeypatch) as base_url:
+        with post(
+            f"{base_url}/plan",
+            {
+                "origin": {"latitude": 14.58, "longitude": 120.98},
+                "destination": {"latitude": 14.60, "longitude": 121.00},
+                "departure_time": "2026-06-01T07:00:00+08:00",
+            },
+        ) as response:
+            route = json.loads(response.read())["routes"][0]
+
+    assert route["walking_distance_meters"] == (
+        route["access_walking_distance_meters"]
+        + route["egress_walking_distance_meters"]
+        + route["transfer_walking_distance_meters"]
+    )
+    assert route["transfer_walking_distance_meters"] == (
+        route["transfer_walks"][0]["distance_meters"]
+    )
+    assert route["estimated_minutes"] == 32
+
+
+def test_does_not_transfer_between_stops_more_than_300m_apart() -> None:
+    data = TransitData.from_csv_strings(
+stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+X1,First stop,14.5900,120.9900
+X2,Distant different stop,14.5940,120.9900
+B,Destination,14.6000,121.0000
+""",
+routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,First route
+R2,R2,Second route
+""",
+trips_csv="""trip_id,route_id
+T1,R1
+T2,R2
+""",
+stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,X1,07:10:00,07:10:00
+T2,1,X2,07:15:00,07:15:00
+T2,2,B,07:25:00,07:25:00
+""",
+route_modes_csv="""route_id,mode
+R1,jeepney
+R2,bus
+""",
+frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,00:00:00,24:00:00,600,0
+T2,00:00:00,24:00:00,600,0
+""",
+    )
+
+    assert data.plan_stop_ids(
+"A",
+"B",
+10,
+departure_time=datetime(2026, 6, 1, 7),
     ) == []
 
 
@@ -1519,6 +1802,47 @@ T1,07:00:00,08:00:00,600,0
     assert len(routes) == 1
     assert routes[0]["rides"][0]["estimated_minutes"] == 20
     assert routes[0]["rides"][0]["wait_minutes"] == 5
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_wait_minutes"),
+    [("jeepney", 5), ("lrt1", 2)],
+)
+def test_frequency_wait_has_mode_specific_minimum(
+    mode: str,
+    expected_wait_minutes: int,
+) -> None:
+    data = TransitData.from_csv_strings(
+        stops_csv="""stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.5800,120.9800
+B,Destination,14.6000,121.0000
+""",
+        routes_csv="""route_id,route_short_name,route_long_name
+R1,R1,Timed route
+""",
+        trips_csv="""route_id,trip_id
+R1,T1
+""",
+        stop_times_csv="""trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+""",
+        route_modes_csv=f"""route_id,mode
+R1,{mode}
+""",
+        frequencies_csv="""trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,60,0
+""",
+    )
+
+    options = data.plan_stop_ids(
+        "A",
+        "B",
+        5,
+        departure_time=datetime.fromisoformat("2026-06-01T07:00:00+08:00"),
+    )
+
+    assert options[0]["rides"][0]["wait_minutes"] == expected_wait_minutes
 
 
 def test_shared_gtfs_parity_fixture_calculations() -> None:

@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:quickroute/data/local_gtfs_planner.dart';
-import 'package:quickroute/data/mock_routes.dart' show Segment;
+import 'package:quickroute/data/mock_routes.dart' show RouteStepKind, Segment;
 import 'package:quickroute/data/place_repository.dart';
 import 'package:quickroute/data/transit_fare_rules.dart';
 
@@ -138,6 +138,126 @@ B1,bus,
       transferRoute.transferWaitingMinutes,
       transferRoute.waitingMinutes - transferRoute.initialWaitingMinutes,
     );
+  });
+
+  test('applies minimum headway waits by transit mode', () {
+    const scenarios = <({
+      String mode,
+      String allowedMode,
+      int expectedWaitMinutes,
+    })>[
+      (mode: 'jeepney', allowedMode: 'Jeepney', expectedWaitMinutes: 5),
+      (mode: 'lrt1', allowedMode: 'LRT-1', expectedWaitMinutes: 2),
+    ];
+
+    for (final scenario in scenarios) {
+      final planner = LocalGtfsPlanner.fromCsvTexts(
+        stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.58,120.98
+B,Destination,14.60,121.00
+''',
+        routes: '''
+route_id,route_short_name,route_long_name
+R1,R1,Timed route
+''',
+        trips: '''
+trip_id,route_id
+T1,R1
+''',
+        stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+T1,1,A,07:00:00,07:00:00
+T1,2,B,07:20:00,07:20:00
+''',
+        frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+T1,07:00:00,08:00:00,60,0
+''',
+        routeModes: 'route_id,mode\nR1,${scenario.mode}\n',
+        fareConfig: _fareConfig,
+      );
+
+      final routes = planner.plan(
+        origin: _place('origin', 'Origin', 14.58, 120.98),
+        destination: _place('destination', 'Destination', 14.60, 121.00),
+        maximumWalkingDistance: 0,
+        departureTime: DateTime(2026, 6, 1, 7),
+        allowedModes: {scenario.allowedMode},
+      );
+
+      expect(routes, hasLength(1));
+      expect(routes.single.waitingMinutes, scenario.expectedWaitMinutes);
+    }
+  });
+
+  test('plans two transfers when required by ordered GTFS stop sequences', () {
+    final planner = LocalGtfsPlanner.fromCsvTexts(
+      stops: '''
+stop_id,stop_name,stop_lat,stop_lon
+A,Origin,14.56,120.98
+X,First transfer,14.57,120.98
+Y,Second transfer,14.58,120.98
+B,Destination,14.59,120.98
+''',
+      routes: '''
+route_id,route_short_name,route_long_name
+J1,J1,Origin to first transfer
+B1,B1,First to second transfer
+J2,J2,Second transfer to destination
+''',
+      trips: '''
+trip_id,route_id
+J1_1,J1
+B1_1,B1
+J2_1,J2
+''',
+      stopTimes: '''
+trip_id,stop_sequence,stop_id,arrival_time,departure_time
+J1_1,1,A,07:00:00,07:00:00
+J1_1,2,X,07:10:00,07:10:00
+B1_1,1,X,07:00:00,07:00:00
+B1_1,2,Y,07:20:00,07:20:00
+J2_1,1,Y,07:00:00,07:00:00
+J2_1,2,B,07:10:00,07:10:00
+''',
+      frequencies: '''
+trip_id,start_time,end_time,headway_secs,exact_times
+J1_1,05:00:00,09:00:00,600,0
+B1_1,05:00:00,09:00:00,600,0
+J2_1,05:00:00,09:00:00,600,0
+''',
+      routeModes: '''
+route_id,mode,fare_class
+J1,jeepney,
+B1,bus,
+J2,jeepney,
+''',
+      fareConfig: _fareConfig,
+    );
+
+    final routes = planner.plan(
+      origin: _place('origin', 'Origin', 14.56, 120.98),
+      destination: _place('destination', 'Destination', 14.59, 120.98),
+      maximumWalkingDistance: 0,
+      departureTime: DateTime(2026, 6, 1, 7),
+      allowedModes: const {'Jeepney', 'City bus (PUB)'},
+    );
+
+    expect(routes, hasLength(1));
+    final route = routes.single;
+    expect(route.transfers, 2);
+    expect(
+      route.legs
+          .where((leg) => leg.transportMode != 'Walk')
+          .map((leg) => leg.routeName.split(' · ').first),
+      ['J1', 'B1', 'J2'],
+    );
+    expect(
+      route.steps.where((step) => step.kind == RouteStepKind.transfer),
+      hasLength(2),
+    );
+    expect(route.fareForPassenger('Regular'), isNull);
   });
 
   test('uses only aligned GTFS shapes and falls back to stop markers', () {

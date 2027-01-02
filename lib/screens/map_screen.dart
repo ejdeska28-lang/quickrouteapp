@@ -229,7 +229,6 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
 
   Future<void> _showPointActions(LatLng point) async {
     if (!mounted || widget.pinMode) return;
-    if (_selectAlternativeRouteAt(point)) return;
     if (!_isInManila(point)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('QuickRoute covers Manila only')),
@@ -264,10 +263,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     }
   }
 
-  void _handleMapClick(LatLng point) {
-    if (!mounted || widget.pinMode) return;
-    _selectAlternativeRouteAt(point);
-  }
+  void _handleMapClick(LatLng _) {}
 
   Future<void> _showEndpointActions(bool isOrigin) async {
     final state = _tripState;
@@ -301,7 +297,11 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   List<LatLng> get _transitStopLocations => _routeLegs
       .where((leg) => leg.transportMode != 'Walk')
       .expand(
-        (leg) => [leg.originPlace?.location, leg.destinationPlace?.location],
+        (leg) => [
+          leg.originPlace?.location,
+          ...leg.intermediateStops.map((stop) => stop.location),
+          leg.destinationPlace?.location,
+        ],
       )
       .whereType<LatLng>()
       .toSet()
@@ -310,31 +310,10 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
   List<Polyline> get _routePolylines {
     final selectedLegIndex = _tripState.selectedLegIndex;
     final polylines = <Polyline>[];
-    for (final route in _tripState.routes) {
-      if (route.id == _tripState.selectedRoute.id ||
-          route.geometry == null ||
-          route.geometry!.length < 2 ||
-          route.legs.any(
-            (leg) =>
-                leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation,
-          )) {
-        continue;
-      }
-      polylines.add(
-        Polyline(
-          points: route.geometry!,
-          strokeWidth: 4,
-          color: const Color(0xFF7A1226).withValues(alpha: 0.22),
-          pattern: StrokePattern.dashed(segments: [8, 6]),
-        ),
-      );
-    }
     for (var index = 0; index < _routeLegs.length; index++) {
       final leg = _routeLegs[index];
       final points = leg.geometry;
-      if (points == null ||
-          points.length < 2 ||
-          (leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation)) {
+      if (points == null || points.length < 2 || leg.geometryIsApproximate) {
         continue;
       }
       final isSelected = selectedLegIndex == null || selectedLegIndex == index;
@@ -379,57 +358,6 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     return polylines;
   }
 
-  bool _selectAlternativeRouteAt(LatLng point) {
-    DemoRoute? nearestRoute;
-    var nearestDistance = 70.0;
-    for (final route in _tripState.routes) {
-      if (route.id == _tripState.selectedRoute.id) continue;
-      if (route.legs.any(
-        (leg) =>
-            leg.geometryIsApproximate && !leg.geometryIsRoutedApproximation,
-      )) {
-        continue;
-      }
-      final geometry = route.geometry;
-      if (geometry == null || geometry.length < 2) continue;
-      for (var index = 0; index < geometry.length - 1; index++) {
-        final distance = _distanceToSegmentMeters(
-          point,
-          geometry[index],
-          geometry[index + 1],
-        );
-        if (distance < nearestDistance) {
-          nearestDistance = distance;
-          nearestRoute = route;
-        }
-      }
-    }
-    if (nearestRoute == null) return false;
-    _tripState.selectRoute(nearestRoute);
-    return true;
-  }
-
-  double _distanceToSegmentMeters(LatLng point, LatLng start, LatLng end) {
-    final latitudeScale = 111132.0;
-    final longitudeScale = 111320 * math.cos(point.latitude * math.pi / 180);
-    final startX = (start.longitude - point.longitude) * longitudeScale;
-    final startY = (start.latitude - point.latitude) * latitudeScale;
-    final endX = (end.longitude - point.longitude) * longitudeScale;
-    final endY = (end.latitude - point.latitude) * latitudeScale;
-    final segmentX = endX - startX;
-    final segmentY = endY - startY;
-    final lengthSquared = segmentX * segmentX + segmentY * segmentY;
-    final progress = lengthSquared == 0
-        ? 0.0
-        : (-(startX * segmentX + startY * segmentY) / lengthSquared).clamp(
-            0.0,
-            1.0,
-          );
-    final closestX = startX + segmentX * progress;
-    final closestY = startY + segmentY * progress;
-    return math.sqrt(closestX * closestX + closestY * closestY);
-  }
-
   LatLng get _pinA =>
       QuickRouteScope.of(context).originPlace?.location ??
       const LatLng(14.609, 120.99);
@@ -443,8 +371,7 @@ class _QuickRouteMapScreenState extends State<QuickRouteMapScreen> {
     return [
       for (var index = 0; index < _routeLegs.length; index++)
         if (_routeLegs[index].transportMode != 'Walk' &&
-            (!_routeLegs[index].geometryIsApproximate ||
-                _routeLegs[index].geometryIsRoutedApproximation) &&
+            !_routeLegs[index].geometryIsApproximate &&
             _routeLegs[index].geometry != null &&
             _routeLegs[index].geometry!.length > 1) ...[
           mapLine(

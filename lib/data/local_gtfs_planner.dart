@@ -374,7 +374,26 @@ class LocalGtfsPlanner {
     );
     if (starts.isEmpty || ends.isEmpty) return const [];
 
+    final destinationsByPattern =
+        <
+          _RoutePattern,
+          List<({_GtfsStop stop, int distanceMeters, int index})>
+        >{};
+    for (final endEntry in ends) {
+      for (final pattern
+          in _patternsByStop[endEntry.stop.id] ?? const <_RoutePattern>[]) {
+        for (final index in pattern.indicesOf(endEntry.stop.id)) {
+          destinationsByPattern.putIfAbsent(pattern, () => []).add((
+            stop: endEntry.stop,
+            distanceMeters: endEntry.distanceMeters,
+            index: index,
+          ));
+        }
+      }
+    }
+
     final candidatesBySignature = <String, _Itinerary>{};
+    var hasSimplerItinerary = false;
 
     void addCandidate(
       _GtfsStop start,
@@ -407,6 +426,7 @@ class LocalGtfsPlanner {
               previous.accessWalkMeters + previous.egressWalkMeters) {
         candidatesBySignature[signature] = candidate;
       }
+      if (rides.length < 3) hasSimplerItinerary = true;
     }
 
     for (final startEntry in starts) {
@@ -493,6 +513,99 @@ class LocalGtfsPlanner {
                         ),
                       ],
                     );
+                  }
+
+                  if (hasSimplerItinerary) continue;
+                  for (
+                    var secondTransferIndex = secondStart + 1;
+                    secondTransferIndex < secondPattern.stopIds.length;
+                    secondTransferIndex++
+                  ) {
+                    final secondTransferId =
+                        secondPattern.stopIds[secondTransferIndex];
+                    if (secondTransferId == transferId ||
+                        firstPattern.stopIds
+                            .take(transferIndex + 1)
+                            .contains(secondTransferId)) {
+                      continue;
+                    }
+                    final secondDuration = secondPattern.durationMinutes(
+                      secondStart,
+                      secondTransferIndex,
+                      transferTime,
+                    );
+                    if (secondDuration == null) continue;
+                    final secondWait = secondPattern.waitingMinutesAt(
+                      transferTime,
+                      secondStart,
+                    );
+                    final secondTransferTime = transferTime.add(
+                      Duration(minutes: secondDuration + (secondWait ?? 0)),
+                    );
+                    for (final thirdPattern
+                        in _patternsByStop[secondTransferId] ??
+                            const <_RoutePattern>[]) {
+                      if (!allowedModes.contains(thirdPattern.route.mode) ||
+                          thirdPattern.route.id == firstPattern.route.id ||
+                          thirdPattern.route.id == secondPattern.route.id ||
+                          !thirdPattern.isActiveOn(secondTransferTime)) {
+                        continue;
+                      }
+                      for (final finalDestination
+                          in destinationsByPattern[thirdPattern] ??
+                              const <
+                                ({
+                                  _GtfsStop stop,
+                                  int distanceMeters,
+                                  int index,
+                                })
+                              >[]) {
+                        if (finalDestination.stop.id == secondTransferId ||
+                            finalDestination.stop.id == transferId ||
+                            firstPattern.stopIds
+                                .take(transferIndex + 1)
+                                .contains(finalDestination.stop.id) ||
+                            secondPattern.stopIds
+                                .take(secondTransferIndex)
+                                .contains(finalDestination.stop.id)) {
+                          continue;
+                        }
+                        for (final thirdStart in thirdPattern.indicesOf(
+                          secondTransferId,
+                        )) {
+                          if (!thirdPattern.hasServiceAt(
+                            secondTransferTime,
+                            thirdStart,
+                          )) {
+                            continue;
+                          }
+                          if (finalDestination.index <= thirdStart) continue;
+                          addCandidate(
+                            startEntry.stop,
+                            finalDestination.stop,
+                            startEntry.distanceMeters,
+                            finalDestination.distanceMeters,
+                            [
+                              _RideSlice(
+                                firstPattern,
+                                startIndex,
+                                transferIndex,
+                              ),
+                              _RideSlice(
+                                secondPattern,
+                                secondStart,
+                                secondTransferIndex,
+                              ),
+                              _RideSlice(
+                                thirdPattern,
+                                thirdStart,
+                                finalDestination.index,
+                              ),
+                            ],
+                          );
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1075,11 +1188,16 @@ class _RoutePattern {
         for (final frequency in _frequenciesAt(trip, boardingIndex))
           if (frequency.includes(serviceSeconds)) frequency.headwaySeconds,
     ];
+    final minimumWaitMinutes =
+        route.mode == 'LRT-1' || route.mode == 'LRT-2' ? 2 : 5;
     if (headways.isNotEmpty) {
-      return (headways.reduce((total, value) => total + value) /
-              headways.length /
-              120)
-          .ceil();
+      return math.max(
+        minimumWaitMinutes,
+        (headways.reduce((total, value) => total + value) /
+                headways.length /
+                120)
+            .ceil(),
+      );
     }
     final departures = [
       for (final trip in eligibleTrips)
@@ -1091,7 +1209,10 @@ class _RoutePattern {
     final nextDeparture = departures.reduce(
       (earlier, later) => earlier < later ? earlier : later,
     );
-    return ((nextDeparture - serviceSeconds) / 60).ceil();
+    return math.max(
+      minimumWaitMinutes,
+      ((nextDeparture - serviceSeconds) / 60).ceil(),
+    );
   }
 
   int? durationMinutes(int startIndex, int endIndex, DateTime departureTime) {

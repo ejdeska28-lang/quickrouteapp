@@ -731,8 +731,7 @@ StrokePattern _ridePattern(TransportLeg leg) => leg.geometryIsApproximate
     ? StrokePattern.dashed(segments: const [5, 5])
     : _modePattern(leg.transportMode);
 
-bool _canDrawSegment(TransportLeg segment) =>
-    !segment.geometryIsApproximate || segment.geometryIsRoutedApproximation;
+bool _canDrawSegment(TransportLeg segment) => !segment.geometryIsApproximate;
 
 class _StopMarker extends StatelessWidget {
   const _StopMarker({required this.icon, required this.description});

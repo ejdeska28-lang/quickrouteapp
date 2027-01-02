@@ -211,6 +211,38 @@ class TransitItinerary {
   }
 }
 
+class TransitTransferWalk {
+  const TransitTransferWalk({
+    required this.afterRideIndex,
+    required this.fromStop,
+    required this.toStop,
+    required this.distanceMeters,
+    required this.estimatedMinutes,
+  });
+
+  final int afterRideIndex;
+  final TransitStop fromStop;
+  final TransitStop toStop;
+  final int distanceMeters;
+  final int estimatedMinutes;
+
+  factory TransitTransferWalk.fromJson(Map<String, dynamic> json) {
+    final afterRideIndex = _intField(json, 'after_ride_index');
+    final distanceMeters = _intField(json, 'distance_meters');
+    final estimatedMinutes = _intField(json, 'estimated_minutes');
+    if (afterRideIndex < 0 || distanceMeters < 0 || estimatedMinutes < 0) {
+      throw const FormatException('Route response has an invalid transfer walk.');
+    }
+    return TransitTransferWalk(
+      afterRideIndex: afterRideIndex,
+      fromStop: TransitStop.fromJson(_objectField(json, 'from_stop')),
+      toStop: TransitStop.fromJson(_objectField(json, 'to_stop')),
+      distanceMeters: distanceMeters,
+      estimatedMinutes: estimatedMinutes,
+    );
+  }
+}
+
 class TransitApiRoute {
   const TransitApiRoute({
     required this.id,
@@ -223,6 +255,8 @@ class TransitApiRoute {
     required this.totalFare,
     required this.faresByPassenger,
     required this.rides,
+    this.transferWalks = const [],
+    this.transferWalkingDistanceMeters = 0,
     this.fareRange,
   });
 
@@ -236,12 +270,54 @@ class TransitApiRoute {
   final double? totalFare;
   final Map<String, double> faresByPassenger;
   final List<TransitRide> rides;
+  final List<TransitTransferWalk> transferWalks;
+  final int transferWalkingDistanceMeters;
   final FareRange? fareRange;
 
   factory TransitApiRoute.fromJson(Map<String, dynamic> json) {
     final ridesValue = json['legs'];
     if (ridesValue is! List) {
       throw const FormatException('Route response has no legs list.');
+    }
+    final rides = List<TransitRide>.unmodifiable(
+      ridesValue.map(
+        (ride) => TransitRide.fromJson(_objectValue(ride, 'ride')),
+      ),
+    );
+    final transferWalksValue = json['transfer_walks'];
+    final transferWalks = transferWalksValue is List
+        ? List<TransitTransferWalk>.unmodifiable(
+            transferWalksValue.map(
+              (walk) => TransitTransferWalk.fromJson(
+                _objectValue(walk, 'transfer walk'),
+              ),
+            ),
+          )
+        : const <TransitTransferWalk>[];
+    if (transferWalks.any(
+      (walk) => walk.afterRideIndex >= rides.length - 1,
+    )) {
+      throw const FormatException(
+        'Route response has a transfer walk outside its ride sequence.',
+      );
+    }
+    final transferWalkingValue = json['transfer_walking_distance_meters'];
+    final transferWalkingDistanceMeters =
+        transferWalkingValue ??
+        transferWalks.fold<int>(
+          0,
+          (total, walk) => total + walk.distanceMeters,
+        );
+    if (transferWalkingDistanceMeters is! int ||
+        transferWalkingDistanceMeters < 0 ||
+        transferWalkingDistanceMeters !=
+            transferWalks.fold<int>(
+              0,
+              (total, walk) => total + walk.distanceMeters,
+            )) {
+      throw const FormatException(
+        'Route response has an invalid transfer walking distance.',
+      );
     }
     final faresValue = json['fares_by_passenger'];
     if (faresValue is! Map) {
@@ -281,7 +357,10 @@ class TransitApiRoute {
                 accessWalkingValue < 0 ||
                 egressWalkingValue is! int ||
                 egressWalkingValue < 0 ||
-                accessWalkingValue + egressWalkingValue != walkingValue))) {
+                accessWalkingValue +
+                        egressWalkingValue +
+                        transferWalkingDistanceMeters !=
+                    walkingValue))) {
       throw const FormatException(
         'Route response has invalid access or egress walking distances.',
       );
@@ -303,11 +382,9 @@ class TransitApiRoute {
       fareRange: json['fare_range'] == null
           ? null
           : FareRange.fromJson(_objectField(json, 'fare_range')),
-      rides: List.unmodifiable(
-        ridesValue.map(
-          (ride) => TransitRide.fromJson(_objectValue(ride, 'ride')),
-        ),
-      ),
+      rides: rides,
+      transferWalks: transferWalks,
+      transferWalkingDistanceMeters: transferWalkingDistanceMeters,
     );
   }
 }

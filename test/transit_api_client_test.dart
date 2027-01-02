@@ -191,6 +191,63 @@ void main() {
     },
   );
 
+  test('parses explicit walking transfers between rides', () {
+    final route = TransitApiRoute.fromJson({
+      'id': 'gtfs-transfer-walk',
+      'title': 'Jeepney + Bus',
+      'transfers': 1,
+      'estimated_minutes': 32,
+      'walking_distance_meters': 111,
+      'access_walking_distance_meters': 0,
+      'egress_walking_distance_meters': 0,
+      'transfer_walking_distance_meters': 111,
+      'transfer_walks': [
+        {
+          'after_ride_index': 0,
+          'from_stop': _stop(
+            'X1',
+            'First stop',
+            latitude: 14.59,
+            longitude: 120.99,
+          ),
+          'to_stop': _stop(
+            'X2',
+            'Nearby stop',
+            latitude: 14.591,
+            longitude: 120.99,
+          ),
+          'distance_meters': 111,
+          'estimated_minutes': 2,
+        },
+      ],
+      'total_fare': null,
+      'fares_by_passenger': {'regular': null},
+      'legs': [
+        for (final id in ['J1', 'B1'])
+          {
+            'route_id': id,
+            'route_name': id,
+            'route_long_name': 'Fixture route',
+            'mode': id == 'J1' ? 'jeepney' : 'bus',
+            'boarding_stop': _stop('X1', 'First stop'),
+            'alighting_stop': _stop('X2', 'Nearby stop'),
+            'stop_count': 1,
+            'estimated_minutes': 10,
+            'wait_minutes': 5,
+            'geometry': null,
+            'geometry_source': 'unavailable',
+          },
+      ],
+    });
+
+    expect(route.transferWalkingDistanceMeters, 111);
+    expect(route.transferWalks, hasLength(1));
+    expect(route.transferWalks.single.afterRideIndex, 0);
+    expect(route.transferWalks.single.fromStop.id, 'X1');
+    expect(route.transferWalks.single.toStop.id, 'X2');
+    expect(route.walkingDistanceMeters, 111);
+  });
+
   test('rejects invalid route coordinates before making a request', () async {
     var requestCount = 0;
     final client = TransitPlanner(
